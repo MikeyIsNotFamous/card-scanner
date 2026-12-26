@@ -31,6 +31,20 @@ for k, f in enumerate(days):
         if int(i) in ids:
             for s, m in v.items():
                 if s in FIN: H[int(i) % 128][i][FIN.index(s)].append([k, m])
+# Prices at a few past dates for every card worth following, so the app can chart a whole collection from one small file
+import datetime as dt; today = dt.date.fromisoformat(asof); AGO = [360, 330, 300, 270, 240, 210, 180, 150, 120, 90, 60, 30, 14, 7]; stamp = [dt.date.fromisoformat(d.stem) for d in days]; trend = {}
+for h in H:
+    for i, x in h.items():
+        for s, pts in x.items():
+            now = price.get(i, price.get(int(i), {})); now = now.get(s) if isinstance(now, dict) else now[s] if s < len(now) else None; now = now[0] if now else None
+            if max([now or 0] + [m for _, m in pts]) < 3: continue
+            row = []; k = -1
+            for a in AGO:
+                t = today - dt.timedelta(a)
+                while k + 1 < len(pts) and stamp[pts[k + 1][0]] <= t: k += 1
+                v = pts[k][1] if k >= 0 and (t - stamp[pts[k][0]]).days < 46 else 0; row.append(round(v) if v >= 200 else round(v, 2))
+            if any(row): trend.setdefault(i, {})[s] = row
+dump(out / 'trend.json', {'asof': asof, 'ago': AGO, 't': trend}); print('trend cards', len(trend))
 def pack(pts):           # drop runs of unchanged prices, keep both ends
     return [x for j, x in enumerate(pts) if j in (0, len(pts) - 1) or not (pts[j - 1][1] == x[1] == pts[j + 1][1])]
 for k, h in enumerate(H): dump(out / 'history' / f'{k}.json', {'days': [d.stem for d in days], 'h': {i: {s: pack(v) for s, v in x.items()} for i, x in h.items()}})

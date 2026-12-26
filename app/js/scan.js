@@ -6,10 +6,11 @@ export function boot(handlers) {
   on = handlers; worker = new Worker('js/worker.js');
   return new Promise((ok, no) => {
     worker.onerror = e => no(Error(e.message || 'The scanner could not load'));
-    worker.onmessage = ({ data: m }) => { if (m.ready) ok(); else if (m.fatal) no(Error(m.error)); else { busy = false; if (m.frame) frame(m); else { console.error(m.error); on.error?.(m.error); } } };
+    worker.onmessage = ({ data: m }) => { if (m.ready) ok(); else if (m.judged || (judging && m.error && !m.fatal)) { const j = judging; judging = null; j?.(m.judged || { error: m.error }); } else if (m.fatal) no(Error(m.error)); else { busy = false; if (m.frame) frame(m); else { console.error(m.error); on.error?.(m.error); } } };
     worker.postMessage({ init: new URL('.', location.href).href });
   });
 }
+let judging = null; export const judge = (b, guide, pid) => new Promise(r => { judging?.({ error: 'replaced' }); judging = r; worker.postMessage({ judge: b, guide, pid }, [b]); });
 export async function start(file) {
   if (file) { video.srcObject = null; video.src = file; video.loop = true; }
   else {
@@ -29,13 +30,13 @@ function frame(m) {
   for (const t of m.tracks) {
     ids.add(t.id); let v = view.get(t.id); if (!v) view.set(t.id, v = { d: null, pid: 0 });
     if (v.d && !t.miss) { const T = motion.mul(motion.now(), base), x = (t.q[0] + t.q[4]) / 2, y = (t.q[1] + t.q[5]) / 2; stats.off.push(Math.hypot(T[0] * x - T[1] * y + T[2] - (v.d[0] + v.d[4]) / 2, T[1] * x + T[0] * y + T[3] - (v.d[1] + v.d[5]) / 2) / Math.hypot(t.q[2] - t.q[0], t.q[3] - t.q[1])); if (stats.off.length > 2000) stats.off.shift(); }
-    v.q = t.q; v.base = base; v.miss = t.miss; const pid = t.row >= 0 ? t.row : 0; if (pid !== v.pid) { v.pid = pid; v.lockAt = now; }
+    v.slab = t.slab; v.q = t.q; v.base = base; v.miss = t.miss; const pid = t.row >= 0 ? t.row : 0; if (pid !== v.pid) { v.pid = pid; v.lockAt = now; }
     if (pid && !t.miss) count[pid] = (count[pid] || 0) + 1;
   }
   for (const k of view.keys()) if (!ids.has(k)) view.delete(k);
   if (m.tracks.length) seenAt = now;
   for (const f of m.found) { stats.found.push(f.row); on.found(f, new Set(m.tracks.filter(t => t.id !== f.id && !t.miss).map(t => t.row))); }
-  on.count(count); on.idle?.(now - seenAt > 3500);
+  for (const x of m.more || []) on.more?.(x); on.count(count); on.idle?.(now - seenAt > 3500);
 }
 function path(p, r) { g.beginPath(); for (let i = 0; i < 4; i++) { const a = p[(i + 3) % 4], b = p[i], c = p[(i + 1) % 4], la = Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, lc = Math.hypot(c[0] - b[0], c[1] - b[1]) || 1, s = [b[0] + (a[0] - b[0]) * r / la, b[1] + (a[1] - b[1]) * r / la], e = [b[0] + (c[0] - b[0]) * r / lc, b[1] + (c[1] - b[1]) * r / lc]; i ? g.lineTo(...s) : g.moveTo(...s); g.quadraticCurveTo(...b, ...e); } g.closePath(); }
 export const money = v => v == null ? '—' : '$' + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -58,16 +59,16 @@ function tick(now) {
     v.e ??= [0, 0, 0, 0, 0, 0, 0, 0]; if (v.d && v.src !== v.q) for (let i = 0; i < 8; i++) v.e[i] = Math.abs(v.d[i] - at[i]) < 400 ? v.d[i] - at[i] : 0; v.src = v.q;   // blend small corrections in, never lag behind real motion
     for (let i = 0; i < 8; i++) v.e[i] *= 1 - a; v.d = at.map((n, i) => n + v.e[i]);
     const p = [0, 2, 4, 6].map(i => [v.d[i] * M.s + M.x, v.d[i + 1] * M.s + M.y]), cx = (p[0][0] + p[1][0] + p[2][0] + p[3][0]) / 4, cy = (p[0][1] + p[1][1] + p[2][1] + p[3][1]) / 4, w = Math.hypot(p[1][0] - p[0][0], p[1][1] - p[0][1]);
-    const pr = v.pid ? cat.price(v.pid) : null, big = pr >= hot && v.pid, pop = v.pid ? Math.min(1, (now - v.lockAt) / 180) : 0; g.globalAlpha = 1;
-    path(p, w * .06); g.lineWidth = big ? 4 : 2; g.strokeStyle = big ? '#2cf26d' : v.pid ? '#ffffffe6' : '#ffffff66'; g.stroke();
-    if (v.pid) { labels.push({ cx, cy, w, pr, big, pop, p, al: g.globalAlpha }); boxes.push({ p, pid: v.pid }); }
+    const sl = v.pid && v.slab?.n != null ? v.slab : null, pr = v.pid ? on.value ? on.value(v.pid, sl) : cat.price(v.pid) : null, big = pr >= hot && v.pid, pop = v.pid ? Math.min(1, (now - v.lockAt) / 180) : 0; g.globalAlpha = 1;
+    path(p, w * .06); g.lineWidth = big || sl ? 4 : 2; g.strokeStyle = sl ? '#ffd24a' : big ? '#2cf26d' : v.pid ? '#ffffffe6' : '#ffffff66'; g.stroke();
+    if (v.pid) { labels.push({ sl, cx, cy, w, pr, big, pop, p, al: g.globalAlpha }); boxes.push({ p, pid: v.pid }); }
   }
   for (const l of labels.sort((x, y) => x.big - y.big)) {
-    const e = 1 - (1 - l.pop) ** 3, fs = (l.big ? Math.max(17, Math.min(26, l.w * .22)) : Math.max(11, Math.min(18, l.w * .185))) * (.7 + .3 * e), tx = money(l.pr), pre = l.big ? 'Market ' : '';
+    const e = 1 - (1 - l.pop) ** 3, fs = (l.big ? Math.max(17, Math.min(26, l.w * .22)) : Math.max(11, Math.min(18, l.w * .185))) * (.7 + .3 * e), tx = l.sl && l.pr == null ? '…' : money(l.pr), pre = l.sl ? `${l.sl.by === 'Other' ? 'Graded' : l.sl.by} ${l.sl.n} ` : l.big ? 'Market ' : '';
     g.globalAlpha = e * l.al; g.font = `700 ${fs}px -apple-system,system-ui,sans-serif`; const w1 = g.measureText(tx).width; g.font = `600 ${fs * .68}px -apple-system,system-ui,sans-serif`; const w0 = pre ? g.measureText(pre).width + 3 : 0;
     const w = w0 + w1 + fs * .95, h = fs * 1.6, top = Math.min(l.p[0][1], l.p[1][1]); let x = l.cx - w / 2, y = l.big ? top - h - 8 : l.cy - h / 2; if (l.big) { x = Math.max(8, Math.min(M.W - w - 8, x)); if (y < 60) y = l.cy - h / 2; }
-    g.fillStyle = l.big ? '#2cf26d' : '#1b1c1fe8'; g.beginPath(); g.roundRect(x, y, w, h, l.big ? h / 2 : h * .3); g.fill();
-    g.textBaseline = 'middle'; g.fillStyle = l.big ? '#06280f' : '#fff'; if (pre) g.fillText(pre, x + fs * .475, y + h / 2 + 1); g.font = `700 ${fs}px -apple-system,system-ui,sans-serif`; g.fillText(tx, x + fs * .475 + w0, y + h / 2 + 1);
+    g.fillStyle = l.sl ? '#ffd24a' : l.big ? '#2cf26d' : '#1b1c1fe8'; g.beginPath(); g.roundRect(x, y, w, h, l.big ? h / 2 : h * .3); g.fill();
+    g.textBaseline = 'middle'; g.fillStyle = l.sl ? '#3a2a00' : l.big ? '#06280f' : '#fff'; if (pre) g.fillText(pre, x + fs * .475, y + h / 2 + 1); g.font = `700 ${fs}px -apple-system,system-ui,sans-serif`; g.fillText(tx, x + fs * .475 + w0, y + h / 2 + 1);
   }
   g.globalAlpha = 1;
 }

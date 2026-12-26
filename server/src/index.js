@@ -1,6 +1,6 @@
 /* Stores live shares. Binders arrive encrypted and the key stays in the links, so this service cannot read them.
    Owner secrets and link tokens are stored only as hashes. */
-import { sold } from './sold.js';
+import { sold } from './sold.js'; import { cert } from './psa.js';
 const ORIGINS = ['https://mikeyisnotfamous.github.io', 'http://localhost:8765', 'http://127.0.0.1:8765'], MAXDATA = 600_000, MAXPEOPLE = 50, MAXSHARES = 5000;
 const ID = /^[\w-]{22}$/, HASH = /^[0-9a-f]{64}$/, DATA = /^[\w-]{30,}$/;
 const sha = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -8,6 +8,7 @@ const sha = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-256', 
 async function route(req, env) {
   const url = new URL(req.url), p = url.pathname.split('/').slice(1), key = (req.headers.get('authorization') || '').replace(/^Bearer /, ''), db = env.DB;
   if (p[0] === 'p' && p.length === 2 && req.method === 'GET') return ORIGINS.includes(req.headers.get('origin')) ? sold(p[1], url.searchParams.get('v'), env) : [403];
+  if (p[0] === 'c' && p.length === 2 && req.method === 'GET') return ORIGINS.includes(req.headers.get('origin')) ? cert(p[1], env) : [403];
   if (!ID.test(key)) return [401];
   const me = await sha(key), now = Date.now();
   if (p[0] === 'v' && p.length === 1 && req.method === 'GET') {              // someone opening their link

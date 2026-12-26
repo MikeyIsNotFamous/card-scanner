@@ -6,7 +6,8 @@ const pump = async (bytes, S, cap = Infinity) => {
   return new Uint8Array(await new Blob(out).arrayBuffer());
 };
 export async function pack({ id, name, from, cards }) {
-  let last = 0; const c = [...cards].sort((a, b) => a.pid - b.pid).map(c => { const r = [c.pid - last, c.fin, c.qty, c.cond, c.grade ? [by.indexOf(c.grade.by), c.grade.n] : 0, c.custom ?? null]; last = c.pid; while (r.length > 1 && (r.at(-1) === 0 || r.at(-1) === null) && r.length !== 3) r.pop(); return r.length === 3 && r[2] === 1 ? (r[1] ? r.slice(0, 2) : r[0]) : r; });
+  let last = 0; const same = new Map(); for (const x of cards) { const k = JSON.stringify([x.pid, x.fin, x.cond, x.grade && [x.grade.by, x.grade.n], x.custom ?? null]), h = same.get(k); if (h && h.qty + x.qty < 1000) h.qty += x.qty; else same.set(k, { ...x }); }
+  const c = [...same.values()].sort((a, b) => a.pid - b.pid).map(c => { const r = [c.pid - last, c.fin, c.qty, c.cond, c.grade ? [by.indexOf(c.grade.by), c.grade.n] : 0, c.custom ?? null]; last = c.pid; while (r.length > 1 && (r.at(-1) === 0 || r.at(-1) === null) && r.length !== 3) r.pop(); return r.length === 3 && r[2] === 1 ? (r[1] ? r.slice(0, 2) : r[0]) : r; });
   const z = await pump(new TextEncoder().encode(JSON.stringify([V, id, name, from, new Date().toISOString().slice(0, 10), c])), new CompressionStream('deflate-raw'));
   let s = ''; for (const b of z) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }

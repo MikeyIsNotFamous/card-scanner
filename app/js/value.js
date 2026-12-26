@@ -5,7 +5,7 @@ let kept = {}; try { kept = JSON.parse(localStorage.sold || '{}'); } catch {}
 const failed = new Map(), busy = new Map();
 const kind = c => { const n = cat.finishName(c.fin) || ''; return cat.finishes(c.pid).length < 2 ? '' : /reverse/i.test(n) ? 'reverse' : /1st/i.test(n) ? 'first' : ''; };
 const key = c => c.pid + (kind(c) ? ':' + kind(c) : ''), named = c => c.grade && c.grade.by !== 'Other';
-const wants = c => c.custom == null && (named(c) || (!c.grade && c.cond > 0 && (cat.price(c.pid, c.fin) || 0) >= 5));
+const wants = c => c.custom == null && (named(c) || (!c.grade && c.binder && c.cond > 0 && (cat.price(c.pid, c.fin) || 0) >= 20));
 /* { v: value, how: market | sold | last | between | near | none | wait | cond | est | own | nil } */
 export function appraise(c) {
   if (c.custom != null) return { v: c.custom, how: 'own' };
@@ -29,10 +29,19 @@ export function appraise(c) {
 }
 export const page = c => kept[key(c)]?.url || 'https://www.pokeinvest.io/';
 /* Loads what these cards need. Resolves true when a price may have changed. */
-export async function ensure(cards) {
-  if (!API) return false; const todo = [...new Set(cards.filter(wants).map(key))].filter(k => !(Date.now() - kept[k]?.got < WEEK) && !(Date.now() - failed.get(k) < 60000)); let news = false;
+export async function ensure(cards, force) {
+  if (!API) return false; const todo = [...new Set(cards.filter(c => force || wants(c)).map(key))].filter(k => !(Date.now() - kept[k]?.got < WEEK) && !(Date.now() - failed.get(k) < 60000)); let news = false;
   const one = k => { if (!busy.has(k)) busy.set(k, (async () => { const [id, v] = k.split(':'); try { const r = await fetch(`${API}/p/${id}${v ? '?v=' + v : ''}`, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw Error('sold prices ' + r.status); const j = await r.json(); kept[k] = { g: j.g, c: j.c, url: j.url, got: Date.now() }; failed.delete(k); } catch (e) { failed.set(k, Date.now()); console.warn(e.message); } busy.delete(k); })()); return busy.get(k); };
   await Promise.all([0, 1, 2].map(async () => { while (todo.length) { await one(todo.shift()); news = true; } }));
   if (news) try { localStorage.sold = JSON.stringify(kept); } catch { kept = Object.fromEntries(Object.entries(kept).sort((a, b) => b[1].got - a[1].got).slice(0, 300)); try { localStorage.sold = JSON.stringify(kept); } catch {} }
   return news;
 }
+/* Is sending this card to PSA likely to pay off? fee: what grading one card costs in all */
+export function grading(c, fee) {
+  const d = kept[key(c)], u = appraise({ ...c, grade: null, custom: null }).v; if (!d) return { state: failed.has(key(c)) ? 'off' : 'ask', now: u };
+  const at = n => { const a = appraise({ ...c, custom: null, grade: { by: 'PSA', n } }); return a.src && a.how !== 'near' ? a.v : null; }, p = { 10: at(10), 9: at(9), 8: at(8) }; if (u == null || (p[10] == null && p[9] == null)) return { state: 'none', now: u };
+  const gain = Object.fromEntries(Object.entries(p).map(([n, v]) => [n, v == null ? null : v - fee - u])); return { state: 'ok', now: u, p, gain, worst: [8, 9, 10].find(n => gain[n] > Math.max(5, u * .1)) || null };
+}
+/* Official record of a PSA slab */
+const certs = new Map();
+export async function psa(no) { if (!API) return null; if (!certs.has(no)) certs.set(no, fetch(`${API}/c/${no}`, { signal: AbortSignal.timeout(15000) }).then(r => r.ok ? r.json() : null).catch(() => null).then(r => { if (!r) certs.delete(no); return r; })); return certs.get(no); }
