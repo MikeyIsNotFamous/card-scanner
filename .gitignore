@@ -3,3 +3,6 @@ app/data/
 work/
 __pycache__/
 training/
+
+server/.wrangler/
+node_modules/

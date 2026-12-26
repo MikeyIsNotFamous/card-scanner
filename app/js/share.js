@@ -1,5 +1,5 @@
 /* A shared binder travels inside the link itself, after the #, which browsers never send to a server. */
-const V = 1, MAX = 5000, by = ['PSA', 'CGC', 'BGS', 'TAG', 'Other'];
+const V = 1, MAX = 20000, by = ['PSA', 'CGC', 'BGS', 'TAG', 'Other'];
 const pump = async (bytes, S, cap = Infinity) => {
   const rd = new Blob([bytes]).stream().pipeThrough(S).getReader(), out = []; let n = 0;
   for (;;) { const { done, value } = await rd.read(); if (done) break; if ((n += value.length) > cap) { rd.cancel(); throw Error('too big'); } out.push(value); }

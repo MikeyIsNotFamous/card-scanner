@@ -1,0 +1,14 @@
+name = "card-scanner-share"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "card-scanner-share"
+database_id = "ca8a7d49-cb4b-4144-9e4d-b445ce737f85"
+
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "7301"
+simple = { limit = 120, period = 60 }
