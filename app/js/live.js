@@ -1,5 +1,5 @@
 /* Shares that keep updating. The binder is encrypted here; the key travels only in the link after the #. */
-const API = ['localhost', '127.0.0.1'].includes(globalThis.location?.hostname) ? 'http://127.0.0.1:8787' : 'https://card-scanner-share.mikeyfeigi.workers.dev';   // address of the deployed server/
+export const API = ['localhost', '127.0.0.1'].includes(globalThis.location?.hostname) ? 'http://127.0.0.1:8787' : 'https://card-scanner-share.mikeyfeigi.workers.dev';   // address of the deployed server/
 export const on = !!API;
 const b64 = u => { let s = ''; for (const b of u) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }, raw = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 export const rnd = () => b64(crypto.getRandomValues(new Uint8Array(16)));

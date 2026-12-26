@@ -6,3 +6,4 @@ training/
 
 server/.wrangler/
 node_modules/
+server/.dev.vars
