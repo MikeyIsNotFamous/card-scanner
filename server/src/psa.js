@@ -7,8 +7,8 @@ export async function cert(no, env) {
   let j; const day = 'psa ' + new Date(now).toISOString().slice(0, 10);
   try {
     const n = await db.prepare('INSERT INTO calls (day, n) VALUES (?, 1) ON CONFLICT (day) DO UPDATE SET n = n + 1 RETURNING n').bind(day).first(); if (n.n > DAY) throw Error('PSA budget used up');
-    const r = await fetch(`${env.PSA_URL || 'https://api.psacard.com'}/publicapi/cert/GetByCertNumber/${no}`, { headers: { authorization: 'bearer ' + env.PSA_KEY, accept: 'application/json' }, signal: AbortSignal.timeout(9000) });
-    if (!r.ok && r.status !== 404) throw Error('PSA ' + r.status); j = r.status === 404 ? {} : await r.json(); if (!j.PSACert && j.IsValidRequest === false && !/no data|not found/i.test(j.ServerMessage || '')) throw Error('PSA refused the request');
+    const r = await fetch(`${env.PSA_URL || 'https://api.psacard.com'}/publicapi/cert/GetByCertNumber/${no}`, { headers: { authorization: 'bearer ' + env.PSA_KEY, accept: 'application/json', 'user-agent': 'card-scanner/1.0' }, signal: AbortSignal.timeout(9000) });
+    if (!r.ok && r.status !== 404) throw Error(`PSA ${r.status} ${r.headers.get('server') || ''} ${(await r.text()).replace(/<(style|script)[\s\S]*?<\/\1>|<[^>]+>|\s+/g, ' ').trim().slice(0, 200)}`); j = r.status === 404 ? {} : await r.json(); if (!j.PSACert && j.IsValidRequest === false && !/no data|not found/i.test(j.ServerMessage || '')) throw Error('PSA refused the request');
   } catch (e) { console.error(e.message); return old ? [200, old] : [503]; }
   const c = j.PSACert, s = v => typeof v === 'string' ? v.slice(0, 80) : '', n = v => Number.isInteger(+v) && +v >= 0 && v != null && v !== '' ? +v : null, g = c && String(c.CardGrade || c.GradeDescription || '').match(/(\d{1,2}(?:\.5)?)\s*$/);
   const out = c && String(c.CertNumber).replace(/^0+/, '') === no.replace(/^0+/, '') ? { found: 1, grade: g ? +g[1] : null, label: s(c.CardGrade || c.GradeDescription), year: s(c.Year), brand: s(c.Brand), subject: s(c.Subject), number: s(c.CardNumber), variety: s(c.Variety), pop: n(c.TotalPopulation), higher: n(c.PopulationHigher) } : { found: 0 };
