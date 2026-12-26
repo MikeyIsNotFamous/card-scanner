@@ -1,6 +1,6 @@
 // App and models work offline; prices always try the network first.
 const V = 'app-v1', DATA = 'data-v1';
-const CORE = ['./', 'index.html', 'style.css', 'js/app.js', 'js/scan.js', 'js/motion.js', 'js/catalog.js', 'js/store.js', 'js/worker.js', 'icons/180.png', 'icons/192.png', 'icons/blank.svg', 'manifest.webmanifest', 'vendor/ort.wasm.min.js', 'vendor/ort-wasm-simd-threaded.wasm', 'vendor/ort-wasm-simd-threaded.mjs', 'models/detect.onnx', 'models/embed.onnx', 'models/index.bin', 'models/index_rows.bin', 'models/config.json', 'models/special.bin'];
+const CORE = ['./', 'index.html', 'style.css', 'js/app.js', 'js/scan.js', 'js/motion.js', 'js/catalog.js', 'js/store.js', 'js/share.js', 'js/worker.js', 'icons/180.png', 'icons/192.png', 'icons/blank.svg', 'manifest.webmanifest', 'vendor/ort.wasm.min.js', 'vendor/ort-wasm-simd-threaded.wasm', 'vendor/ort-wasm-simd-threaded.mjs', 'models/detect.onnx', 'models/embed.onnx', 'models/index.bin', 'models/index_rows.bin', 'models/config.json', 'models/special.bin'];
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(CORE)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== V && x !== DATA).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
