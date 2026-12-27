@@ -6,9 +6,9 @@
 <div class="hud"><div class="pill" id="state"><i></i><span>Starting…</span></div><div class="pill sm" id="count" hidden></div><div class="total" id="total" hidden><small>This scan</small><b></b></div></div>
 <button class="round" id="torch" aria-label="Flashlight" hidden><svg viewBox="0 0 24 24"><path d="M8 3h8v3l-2 4v10a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V10L8 6zM12 13v2"/></svg></button>
 <div id="hint" class="hint" hidden></div>
-<div id="gate" class="gate"><img src="icons/192.png" alt="" width="84" height="84"><h1>Card Scanner</h1><p id="gatemsg">Point your camera at a binder page and see what every card is worth.</p><button class="btn green" id="start">Start scanning</button></div>
-<nav class="bar"><button class="glass" id="toBinders"><svg viewBox="0 0 24 24"><path d="M5 3h13a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H5zM9 3v18M12 8h4"/></svg>Binders</button><button class="btn white" id="review" hidden></button></nav></main>
-<section id="lib" hidden></section><div id="sheets"></div><div id="toast" role="status"></div>
+<div id="gate" class="gate"><img src="icons/192.png" alt="" width="84" height="84"><h1>Card Scanner</h1><p id="gatemsg">Point your camera at a binder page and see what every card is worth.</p><button class="btn green" id="start">Start scanning</button><button class="btn dim" disabled data-photo>Identify cards in a photo</button></div>
+<nav class="bar"><button class="glass" id="toBinders"><svg viewBox="0 0 24 24"><path d="M5 3h13a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H5zM9 3v18M12 8h4"/></svg>Binders</button><button class="glass" disabled data-photo aria-label="Identify cards in a photo"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.5 9h.01"/></svg><span>Photo</span></button><button class="btn white" id="review" hidden></button></nav></main>
+<input type="file" id="pick" accept="image/*" hidden><i id="edge"></i><section id="lib" hidden></section><div id="sheets"></div><div id="toast" role="status"></div>
 <script>
 /* If any app file fails to arrive, try again twice, then say so instead of waiting forever */
 function lost() { let n = 0; try { n = +sessionStorage.lost || 0; sessionStorage.lost = n + 1; } catch { n = 2; } if (n < 2) return setTimeout(() => location.reload(), 800 * (n + 1)); try { delete sessionStorage.lost; } catch {} const $ = q => document.querySelector(q); $('#state span').textContent = 'Not loaded'; $('#gatemsg').textContent = 'Some of the app could not be downloaded. Check your connection, then try again.'; $('#start').textContent = 'Try again'; $('#start').onclick = () => location.reload(); }

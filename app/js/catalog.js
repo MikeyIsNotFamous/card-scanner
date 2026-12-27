@@ -11,6 +11,8 @@ export function card(id) {
   const i = byId.get(id); if (i === undefined) return { id, name: 'Unknown card', set: '', no: '', lang: '', rarity: '', date: '' };
   const s = C.sets[C.s[i]]; return { id, name: C.n[i], no: C.no[i], set: s[0].replace(/^[A-Za-z0-9+.-]{1,8}: /, ''), lang: s[1], date: s[2], rarity: C.rarities[C.r[i]], img: C.im[i] };
 }
+/* Cards whose picture is printed sideways */
+export const wide = id => /\bBREAK\b|\bLEGEND\b|Legend \(/.test(C.n[byId.get(id)] || '');
 export const finishName = f => C.finishes[f];
 export const finishes = id => ORDER.filter(f => P.p[id]?.[f]);
 export const defaultFinish = id => finishes(id)[0] ?? 0;

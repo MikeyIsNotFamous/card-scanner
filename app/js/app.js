@@ -1,12 +1,16 @@
 import * as cat from './catalog.js'; import * as db from './store.js'; import * as scan from './scan.js'; import * as share from './share.js'; import * as live from './live.js'; import * as val from './value.js'; import * as wear from './condition.js'; import { trends } from './trends.js';
 const { money } = scan, $ = (s, r = document) => r.querySelector(s), esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const CONDS = ['Near mint', 'Lightly played', 'Moderately played', 'Heavily played', 'Damaged'], GRADERS = ['PSA', 'CGC', 'BGS', 'SGC', 'TAG', 'ACE', 'Other'];
-/* iOS tells Home Screen apps the screen ends early, which showed as a black strip at the bottom. Measure it and reach over it. */
-const fit = () => { const ios = navigator.standalone === true, tall = innerHeight > innerWidth, g = ios && tall && !document.activeElement?.matches('input') ? screen.height - innerHeight : 0; document.documentElement.style.setProperty('--gap', (g > 0 && g < 110 ? g : 0) + 'px'); };
-fit(); addEventListener('resize', fit); addEventListener('pageshow', fit); new MutationObserver(() => document.documentElement.classList.toggle('lib', !$('#lib').hidden)).observe($('#lib'), { attributes: true, attributeFilter: ['hidden'] });
+/* iOS sometimes tells a Home Screen app that the screen ends early, which leaves a strip at the bottom. Reach over it, but only when the app really
+   starts at the top of the glass (there is a safe area above). Otherwise reaching further would push the page off the screen. iOS can correct itself
+   without telling us, so this is measured again and again. The buttons never move below the part iOS admits to, whatever this says. */
+const typing = () => document.activeElement?.matches('input:not([type=checkbox]),textarea');
+const fit = () => { if (typing()) return; if (scrollX || scrollY) scrollTo(0, 0); const top = $('#edge').offsetHeight, g = navigator.standalone === true && innerHeight > innerWidth && top > 0 ? screen.height - innerHeight : 0; document.documentElement.style.setProperty('--gap', (g > 0 && g < 110 ? g : 0) + 'px'); };
+fit(); for (const e of ['resize', 'pageshow', 'orientationchange', 'focusout']) addEventListener(e, () => { fit(); setTimeout(fit, 350); }); document.addEventListener('visibilitychange', fit); setInterval(() => { if (!document.hidden) fit(); }, 1000);
+new MutationObserver(() => document.documentElement.classList.toggle('lib', !$('#lib').hidden)).observe($('#lib'), { attributes: true, attributeFilter: ['hidden'] });
 let shares = [], friends = [], open = null, binders = [], cards = [], batch = [], cur = null, q = '', sort = 'new', hot = +(localStorage.hot || 50), wake;
 const worth = c => val.appraise(c).v, sum = l => l.reduce((a, c) => a + (worth(c) || 0) * c.qty, 0), pieces = l => l.reduce((a, c) => a + c.qty, 0);
-const img = (pid, big, cls = 'im') => `<img class="${cls}" loading="lazy" alt="" src="${cat.thumb(pid, big)}" onerror="this.onerror=null;this.src='icons/blank.svg'">`;
+const img = (pid, big, cls = 'im') => `<img class="${cls}" loading="lazy" alt="" src="${cat.thumb(pid, big)}" ${cat.wide(pid) ? 'data-w' : ''} onerror="this.onerror=null;this.src='icons/blank.svg'">`;
 const toast = t => { const e = $('#toast'); e.textContent = t; e.className = 'on'; clearTimeout(toast.t); toast.t = setTimeout(() => e.className = '', 2600); };
 const fail = e => { console.error(e); toast('That could not be saved. Your phone may be low on storage.'); };
 const sub = c => [c.set, c.no, c.lang === 'JP' ? 'Japanese' : ''].filter(Boolean).join(' · ');
@@ -24,7 +28,11 @@ function ask(title, value, ok, label = 'Save') { const s = sheet(`<div class="hd
 function sure(title, text, label, ok) { const s = sheet(`<div class="hd"><h2>${esc(title)}</h2></div><div class="bd"><p>${esc(text)}</p></div><div class="ft"><button class="btn bad" data-ok>${esc(label)}</button><button class="btn soft" data-x>Keep</button></div>`); $('[data-ok]', s.el).onclick = () => { s.done(); ok(); }; }
 
 /* ---------- scanning ---------- */
-function photo(px, w = 160, h = 224) { const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').putImageData(new ImageData(px, w, h), 0, 0); return c.toDataURL('image/jpeg', .72); }
+function photo(px, w = 160, h = 224, pid = 0) {
+  let c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').putImageData(new ImageData(px, w, h), 0, 0);
+  if (pid && cat.wide(pid)) { const r = document.createElement('canvas'), x = r.getContext('2d'); r.width = h; r.height = w; x.setTransform(0, -1, 1, 0, 0, w); x.drawImage(c, 0, 0); c = r; }   // BREAK and LEGEND cards are read sideways
+  return c.toDataURL('image/jpeg', .72);
+}
 const unclear = c => { if (c.ok) return false; const [a, ...r] = c.alts || [], p = cat.price(c.pid) || 0; return !!a && r.some(([id, s]) => a[1] - s < .05 && Math.abs((cat.price(id) || 0) - p) > Math.max(1, p * .25)); };
 const close = (alts, id) => (alts || []).some(([p, s]) => p === id && alts[0][1] - s < .07);
 function found(f, visible) {
@@ -33,10 +41,10 @@ function found(f, visible) {
   const twin = batch.find(c => (close(c.alts, f.row) || close(f.alts, c.pid)) && !visible.has(c.pid));
   if (twin) {
     twin.same = [...(twin.same || []), f.row, twin.pid];
-    if (!twin.ok && !twin.touched && f.score > twin.alts[0][1]) Object.assign(twin, { pid: f.row, fin: cat.defaultFinish(f.row), alts: f.alts, photo: photo(f.px) });
+    if (!twin.ok && !twin.touched && f.score > twin.alts[0][1]) Object.assign(twin, { pid: f.row, fin: cat.defaultFinish(f.row), alts: f.alts, photo: photo(f.px, 160, 224, f.row) });
     db.put('scan', twin).catch(fail); return hud();
   }
-  const c = { id: db.uid(), pid: f.row, fin: cat.defaultFinish(f.row), qty: 1, cond: 0, custom: null, grade: null, alts: f.alts, photo: photo(f.px), added: Date.now() }; batch.push(c); db.put('scan', c).catch(fail); hud();
+  const c = { id: db.uid(), pid: f.row, fin: cat.defaultFinish(f.row), qty: 1, cond: 0, custom: null, grade: null, alts: f.alts, photo: photo(f.px, 160, 224, f.row), added: Date.now() }; batch.push(c); db.put('scan', c).catch(fail); hud();
 }
 const twinOf = c => { const n = { ...c, id: db.uid(), cond: 0, custom: null, grade: null, qty: 1, added: Date.now() }; for (const k of ['slab', 'raw', 'auto', 'check', 'mine', 'pend', 'pics']) delete n[k]; return n; }, sameRow = r => c => (c.was ?? c.pid) === r || c.same?.includes(r);
 /* Several of one card in view at once: every copy gets its own entry */
@@ -53,35 +61,71 @@ function more(m) {
   db.put('scan', c).catch(fail); hud();
 }
 function hud() {
-  const n = pieces(batch), t = sum(batch); $('#count').hidden = $('#total').hidden = $('#review').hidden = !n; $('#count').textContent = `${nPlural(n)} priced`; $('#total b').textContent = money(t); $('#review').textContent = `Review ${nPlural(n)}`;
+  const n = pieces(batch), t = sum(batch); $('#count').hidden = $('#total').hidden = $('#review').hidden = !n; $('#count').textContent = `${nPlural(n)} priced`; $('#total b').textContent = money(t); $('#review').textContent = `Review ${nPlural(n)}`; $('.bar').classList.toggle('has', !!n);
 }
 const state = (t, live) => { $('#state span').textContent = t; $('#state').classList.toggle('live', !!live); };
-async function begin(file) {
-  const b = $('#start'); b.disabled = true; b.textContent = 'Opening camera…';
+let opening = false; async function begin(file) {
+  const b = $('#start'); b.disabled = true; b.textContent = 'Opening camera…'; opening = true;
   try { await scan.start(file); $('#gate').hidden = true; state('Scanning', 1); try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
   catch (e) { console.error(e); $('#gatemsg').textContent = e.name === 'NotAllowedError' ? 'Camera access is off. In iPhone Settings, open Apps, then Safari, then Camera, and choose Allow. Then come back and try again.' : e.message === 'nocam' ? 'This page needs a secure (https) address to use the camera.' : 'The camera could not start. Close other apps that use it, then try again.'; $('#gate').hidden = false; state('Camera off'); }
-  b.disabled = false; b.textContent = 'Start scanning';
+  opening = false; b.disabled = false; b.textContent = 'Start scanning'; if ($('.wrap:not(.out)') && scan.active()) { pause(); $('#gate').hidden = false; state('Paused'); }   // something was opened on top meanwhile
 }
 const pause = () => { if (scan.active()) scan.stop(); wake?.release?.(); wake = null; };
 $('#start').onclick = () => begin(); $('#torch').onclick = async e => { const b = e.currentTarget, v = !b.classList.contains('on'); try { await scan.torch(v); b.classList.toggle('on', v); } catch { toast('The flashlight is not available'); } };
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (scan.active() && !devfile) { pause(); $('#gate').hidden = false; state('Paused'); } } else if (!$('#gate').hidden && $('#lib').hidden && localStorage.cam && !$('.wrap')) begin(); });
 
 /* ---------- review a scan ---------- */
+const lastBinder = () => binders.some(b => b.id === localStorage.binder) ? localStorage.binder : binders[0]?.id || '';
+const choose = id => `<select class="in" aria-label="Save to binder">${binders.map(b => `<option value="${b.id}" ${b.id === id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}<option value="+">New binder…</option></select>`;
+/* Puts scanned cards into a binder */
+async function keep(list, id) {
+  const n = pieces(list), add = list.map(({ alts, pend, touched, ok, was, same, raw, asked, mine, weak, spot, ...c }) => ({ ...c, alts: alts?.slice(0, 5), binder: id })); try { await db.put('cards', add); } catch (e) { fail(e); return false; }
+  cards.push(...add); localStorage.binder = id; navigator.storage?.persist?.(); toast(`Saved ${nPlural(n)} to ${binders.find(b => b.id === id).name}`); return true;
+}
 $('#review').onclick = review;
 function review() {
   const resume = scan.active() && !devfile; if (resume) pause();
-  let binder = localStorage.binder && binders.some(b => b.id === localStorage.binder) ? localStorage.binder : binders[0]?.id || '';
+  let binder = lastBinder();
   const s = sheet('', { full: 1, close: () => { hud(); if (resume && $('#lib').hidden) begin(); } });
   const draw = () => {
     if (!batch.length) return s.done(); const list = [...batch].sort((a, b) => unclear(b) - unclear(a) || (worth(b) || 0) * b.qty - (worth(a) || 0) * a.qty), nq = batch.filter(unclear).length, y = $('.bd', s.el)?.scrollTop || 0;
-    s.el.innerHTML = `<div class="hd"><h2>Review scan</h2>${X}</div><div class="bd"><div class="sumrow"><span>${nPlural(pieces(batch))}${nq ? `, ${nq} to check` : ''}</span><b>${money(sum(batch))}</b></div>${list.map(c => { const k = cat.card(c.pid); return `<button class="it" data-id="${c.id}"><img src="${c.photo}" alt="Your card">${img(c.pid, 0, '')}<span class="g1"><b>${esc(k.name)}</b><span>${esc(sub(k))}</span>${c.grade ? `<span class="chk gold">${esc(label(c))}</span>` : c.cond ? `<span class="chk">${esc(label(c))}</span>` : ''}${unclear(c) ? '<span class="chk">Check version</span>' : ''}</span><span class="amt">${money(worth(c))}${c.qty > 1 ? ` ×${c.qty}` : ''}</span></button>`; }).join('')}<button class="btn bad" data-clear>Discard this scan</button></div>
-    <div class="ft"><select class="in" aria-label="Save to binder">${binders.map(b => `<option value="${b.id}" ${b.id === binder ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}<option value="+">New binder…</option></select><button class="btn green" data-save>Save ${nPlural(pieces(batch))}</button></div>`;
+    s.el.innerHTML = `<div class="hd"><h2>Review scan</h2>${X}</div><div class="bd"><div class="sumrow"><span>${nPlural(pieces(batch))}${nq ? `, ${nq} to check` : ''}</span><b>${money(sum(batch))}</b></div>${list.map(c => { const k = cat.card(c.pid); return `<button class="it" data-id="${c.id}"><img src="${c.photo}" ${cat.wide(c.pid) ? 'data-w' : ''} alt="Your card">${img(c.pid, 0, '')}<span class="g1"><b>${esc(k.name)}</b><span>${esc(sub(k))}</span>${c.grade ? `<span class="chk gold">${esc(label(c))}</span>` : c.cond ? `<span class="chk">${esc(label(c))}</span>` : ''}${unclear(c) ? '<span class="chk">Check version</span>' : ''}</span><span class="amt">${money(worth(c))}${c.qty > 1 ? ` ×${c.qty}` : ''}</span></button>`; }).join('')}<button class="btn bad" data-clear>Discard this scan</button></div>
+    <div class="ft">${choose(binder)}<button class="btn green" data-save>Save ${nPlural(pieces(batch))}</button></div>`;
     $('.bd', s.el).scrollTop = y; const sel = $('select', s.el); if (!binders.length) sel.value = '+';
     sel.onchange = () => { if (sel.value !== '+') return binder = sel.value; newBinder(b => { binder = b.id; draw(); }); sel.value = binder || '+'; };
     $('[data-clear]', s.el).onclick = () => sure('Discard this scan?', `${nPlural(pieces(batch))} will be removed. Cards already in your binders stay.`, 'Discard scan', async () => { await db.del('photos', batch.map(c => c.id)).catch(fail); batch = []; await db.clear('scan').catch(fail); draw(); });
-    $('[data-save]', s.el).onclick = () => { const go = async id => { const n = pieces(batch), add = batch.map(({ alts, pend, touched, ok, was, same, raw, asked, mine, ...c }) => ({ ...c, alts: alts?.slice(0, 5), binder: id })); try { await db.put('cards', add); } catch (e) { return fail(e); } cards.push(...add); batch = []; await db.clear('scan').catch(fail); localStorage.binder = id; navigator.storage?.persist?.(); s.done(); toast(`Saved ${nPlural(n)} to ${binders.find(b => b.id === id).name}`); }; binder ? go(binder) : newBinder(b => go(b.id)); };
+    $('[data-save]', s.el).onclick = () => { const go = async id => { if (!await keep(batch, id)) return; batch = []; await db.clear('scan').catch(fail); s.done(); }; binder ? go(binder) : newBinder(b => go(b.id)); };
     s.el.querySelectorAll('.it').forEach(b => b.onclick = () => detail(batch.find(c => c.id === b.dataset.id), draw));
   }; draw();
+}
+
+/* ---------- cards in a photo ---------- */
+let shot = [];      // what the open photo shows. Nothing here is saved until the user asks.
+document.querySelectorAll('[data-photo]').forEach(b => b.onclick = () => $('#pick').click()); $('#pick').onchange = () => { const f = $('#pick').files[0]; $('#pick').value = ''; if (f) fromPhoto(f); };
+async function opened(file) {
+  const u = URL.createObjectURL(file), i = new Image(); try { i.src = u; await i.decode(); const k = Math.min(1, 2400 / Math.max(i.naturalWidth, i.naturalHeight)), draw = k => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(i.naturalWidth * k)); c.height = Math.max(1, Math.round(i.naturalHeight * k)); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(i, 0, 0, c.width, c.height); return c; }, big = draw(k); return { bmp: await createImageBitmap(big), w: big.width, h: big.height, view: draw(Math.min(k, 1200 / Math.max(i.naturalWidth, i.naturalHeight))).toDataURL('image/jpeg', .85) }; } finally { URL.revokeObjectURL(u); }
+}
+async function fromPhoto(file) {
+  const resume = scan.active() || opening; if (resume) pause(); let pic, res, binder = lastBinder(), saved = false; const mine = shot = [];
+  const s = sheet(`<div class="hd"><h2>Cards in this photo</h2>${X}</div><div class="bd"><div class="empty"><b>Opening photo…</b></div></div>`, { full: 1, close: () => { if (!saved) db.del('photos', mine.filter(c => c.pics).map(c => c.id)).catch(() => {}); if (shot === mine) shot = []; hud(); if (resume && $('#lib').hidden) begin(); else if (!$('#lib').hidden) redraw(); } });
+  const sorry = (t, d) => { if (s.el.isConnected) { $('.bd', s.el).innerHTML = `${pic ? `<div class="shot"><img src="${pic.view}" alt="Your photo"></div>` : ''}<div class="empty"><b>${t}</b>${d}</div><button class="btn soft" data-again>Choose another photo</button>`; $('[data-again]', s.el).onclick = () => { s.done(); $('#pick').click(); }; } };
+  try { pic = await opened(file); } catch (e) { console.warn(e); return sorry('This photo could not be opened', 'Try a different one, or take a screenshot of it and use that.'); }
+  if (!s.el.isConnected) return; $('.bd', s.el).innerHTML = `<div class="shot busy"><img src="${pic.view}" alt="Your photo"></div><div class="empty" role="status"><b>Looking for cards…</b><span></span></div>`;
+  res = await scan.look(pic.bmp, (what, i, n) => { const b = $('.empty b', s.el), t = $('.empty span', s.el); if (!b || !t) return; b.textContent = what === 'find' ? 'Looking for cards…' : what === 'name' ? 'Identifying cards…' : 'Checking for slabs…'; t.textContent = what === 'find' ? '' : `${i + 1} of ${n}`; });
+  if (!s.el.isConnected) return; if (res.error) { console.error(res.error); return sorry('Something went wrong', 'The photo could not be checked. Please try again.'); } if (!res.cards.length) return sorry('No cards found', 'Use a photo where the whole card is visible, not too dark or blurry.');
+  for (const f of res.cards) { const ok = f.row >= 0, c = { id: db.uid(), pid: ok ? f.row : 0, fin: ok ? cat.defaultFinish(f.row) : 0, qty: 1, cond: 0, custom: null, grade: f.slab ? { by: f.slab.by, n: f.slab.n } : null, alts: f.alts, photo: photo(f.px, 160, 224, ok ? f.row : 0), added: Date.now(), spot: f.q }; if (ok && f.score < .7) c.weak = 1; if (f.slab) { c.slab = { cert: f.slab.cert || '' }; c.pics = 1; await db.put('photos', { id: c.id, slab: photo(f.pic, f.w, f.h) }).catch(fail); } mine.push(c); }
+  const draw = () => {
+    if (!s.el.isConnected) return; const sure = c => c.pid && (!c.weak || c.ok), L = mine.filter(sure), lost = mine.length - L.length, y = $('.bd', s.el).scrollTop, size = c => Math.hypot(c.spot[2] - c.spot[0], c.spot[3] - c.spot[1]) / pic.w * 100, pt = c => [0, 2, 4, 6].map(i => `${(c.spot[i] / pic.w * 1000).toFixed(1)},${(c.spot[i + 1] / pic.h * 1000).toFixed(1)}`).join(' '), mid = (c, k) => (c.spot[k] + c.spot[k + 2] + c.spot[k + 4] + c.spot[k + 6]) / 4 / (k ? pic.h : pic.w) * 100;
+    if (!mine.length) return s.done();
+    s.el.innerHTML = `<div class="hd"><h2>Cards in this photo</h2>${X}</div><div class="bd"><div class="sumrow"><span>${nPlural(pieces(L))}${lost ? `, ${lost} to check` : ''}</span><b>${money(sum(L))}</b></div>
+    <div class="shot"><img src="${pic.view}" alt="Your photo"><svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">${mine.map(c => `<polygon points="${pt(c)}" class="${!sure(c) ? 'un' : c.grade ? 'gold' : worth(c) >= hot ? 'hi' : ''}"/>`).join('')}</svg>${mine.map(c => `<button class="tag ${!sure(c) ? '' : c.grade ? 'gold' : worth(c) >= hot ? 'hi' : ''} ${size(c) < 17 ? 'xs' : ''}" data-id="${c.id}" style="left:${mid(c, 0).toFixed(1)}%;top:${mid(c, 1).toFixed(1)}%">${sure(c) ? money(worth(c)) : '?'}</button>`).join('')}</div>
+    ${mine.map(c => { const k = sure(c) && cat.card(c.pid); return `<button class="it" data-id="${c.id}"><img src="${c.photo}" ${k && cat.wide(c.pid) ? 'data-w' : ''} alt="From your photo">${k ? img(c.pid, 0, '') : ''}<span class="g1"><b>${k ? esc(k.name) : c.pid ? 'Not sure' : 'Not recognized'}</b><span>${k ? esc(sub(k)) : c.pid ? `Maybe ${esc(cat.card(c.pid).name)}. Tap to choose.` : 'Tap to find it by name'}</span>${c.grade ? `<span class="chk gold">${esc(label(c))}</span>` : c.cond ? `<span class="chk">${esc(label(c))}</span>` : ''}${k && unclear(c) ? '<span class="chk">Check version</span>' : ''}</span><span class="amt">${k ? money(worth(c)) : ''}</span></button>`; }).join('')}${credit(L)}<button class="btn soft" data-again style="margin-top:14px">Choose another photo</button></div>
+    ${L.length ? `<div class="ft">${choose(binder)}<button class="btn green" data-save>Save ${nPlural(pieces(L))}</button></div>` : ''}`;
+    $('.bd', s.el).scrollTop = y; s.el.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { const c = mine.find(x => x.id === b.dataset.id); if (sure(c)) return detail(c, draw); fix(c, draw); });
+    $('[data-again]', s.el).onclick = () => { s.done(); $('#pick').click(); }; const sel = $('select', s.el); if (!sel) return; if (!binders.length) sel.value = '+';
+    sel.onchange = () => { if (sel.value !== '+') return binder = sel.value; newBinder(b => { binder = b.id; draw(); }); sel.value = binder || '+'; };
+    $('[data-save]', s.el).onclick = () => { const go = async id => { if (saved || !await keep(L, id)) return; saved = true; s.done(); }; binder ? go(binder) : newBinder(b => go(b.id)); };
+  }; draw(); val.ensure(mine.filter(c => c.grade)).then(n => { if (n) draw(); });
 }
 const newBinder = then => ask('Name this binder', '', async name => { const b = { id: db.uid(), name, made: Date.now() }; try { await db.put('binders', b); } catch (e) { return fail(e); } binders.push(b); then?.(b); }, 'Create binder');
 
@@ -92,8 +136,8 @@ const CREDIT = u => `<a class="row link" target="_blank" rel="noopener noreferre
 const redraw = () => { if ($('#lib').hidden || $('#sheets').children.length || document.activeElement?.matches('#lib input')) return; const y = $('#lib').scrollTop; lib(); $('#lib').scrollTop = y; };
 const priceUp = async l => { if (await val.ensure(l)) redraw(); };
 function detail(c, changed) {
-  const store = c.binder ? 'cards' : batch.includes(c) ? 'scan' : null, pool = () => c.binder ? cards.filter(x => x.binder === c.binder && alike(x, c)) : store ? batch.filter(x => alike(x, c)) : open ? open.cards.filter(x => alike(x, c)) : [c]; let pics = null, looked = ''; const save = () => { if (store) db.put(store, c).catch(fail); changed?.(); }, s = sheet('', { full: 1 }); let range = 365;
-  const gone = async () => { const rest = pool().filter(x => x !== c); await db.del(store, c.id).catch(fail); await db.del('photos', c.id).catch(fail); if (c.binder) cards = cards.filter(x => x !== c); else batch = batch.filter(x => x !== c); changed?.(); if (!rest.length) return s.done(); rest.forEach(x => x.touched = 1); c = rest[0]; pics = null; looked = ''; draw(); };
+  const list = c.binder ? null : batch.includes(c) ? batch : shot.includes(c) ? shot : null, store = c.binder ? 'cards' : list === batch ? 'scan' : list ? 'shot' : null, write = x => store === 'shot' ? Promise.resolve() : db.put(store, x), pool = () => c.binder ? cards.filter(x => x.binder === c.binder && alike(x, c)) : store ? list.filter(x => alike(x, c)) : open ? open.cards.filter(x => alike(x, c)) : [c]; let pics = null, looked = ''; const save = () => { if (store) write(c).catch(fail); changed?.(); }, s = sheet('', { full: 1 }); let range = 365;
+  const gone = async () => { const rest = pool().filter(x => x !== c); if (store !== 'shot') await db.del(store, c.id).catch(fail); await db.del('photos', c.id).catch(fail); if (c.binder) cards = cards.filter(x => x !== c); else list.splice(list.indexOf(c), 1); changed?.(); if (!rest.length) return s.done(); rest.forEach(x => x.touched = 1); c = rest[0]; pics = null; looked = ''; draw(); };
   /* Photos kept with this copy, loaded only when its page is open */
   const photos = async () => { const x = c; if (!pics && c.pics) { pics = await db.one('photos', c.id).catch(() => null) || {}; } return x === c ? pics || {} : null; };
   const check = async el => {
@@ -103,12 +147,12 @@ function detail(c, changed) {
   };
   const look = () => { const x = c, resume = scan.active(); if (resume) pause(); wear.closeup({ judge: scan.judge, pid: c.pid, name: cat.card(c.pid).name, file: devfile && window.__close, closed: () => { if (resume && $('#lib').hidden) begin(devfile || undefined); }, done: async ({ front, back }) => {
     if (!front && !back) return; const v = wear.careful(front?.s, back?.s); if (!v) return toast('The condition check could not load'); x.cond = v.cond; x.auto = 'close'; x.mine = 1; x.pics = 1; x.check = { cond: v.cond, p: v.p.map(n => +n.toFixed(3)), on: new Date().toISOString().slice(0, 10), sides: front && back ? 2 : 1, spots: [...(front ? wear.places(front.map, front.dims, 'front') : []), ...(back ? wear.places(back.map, back.dims, 'back') : [])].sort((a, b) => b.v - a.v).slice(0, 3).map(({ side, n }) => ({ side, n })), front: front?.centre || null, back: back?.centre || null };
-    try { await db.put('photos', { ...(await db.one('photos', x.id) || { id: x.id }), front: front?.photo || '', back: back?.photo || '' }); } catch (e) { fail(e); } pics = null; if (store) db.put(store, x).catch(fail); changed?.(); if (s.el.isConnected) draw(); toast(`Condition set to ${CONDS[v.cond].toLowerCase()}`); } }); };
+    try { await db.put('photos', { ...(await db.one('photos', x.id) || { id: x.id }), front: front?.photo || '', back: back?.photo || '' }); } catch (e) { fail(e); } pics = null; if (store) write(x).catch(fail); changed?.(); if (s.el.isConnected) draw(); toast(`Condition set to ${CONDS[v.cond].toLowerCase()}`); } }); };
   /* What PSA has on record for this slab, plus the photo of it */
   const official = async el => {
     if (!el) return; const x = c, no = c.slab?.cert || '', p = await photos(); if (!p || !el.isConnected) return; const pic = p.slab ? `<div class="pair"><button data-im><img class="slab" src="${p.slab}" alt="Your slab">Your slab</button></div>` : '', page = { PSA: `https://www.psacard.com/cert/${no}`, CGC: `https://www.cgccards.com/certlookup/${no}/` }[c.grade.by];
     const show = t => { el.innerHTML = t + (no && page ? `<a class="row link" target="_blank" rel="noopener noreferrer" href="${esc(page)}"><span>Look up at ${esc(c.grade.by)}</span><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></a>` : '') + pic; const i = $('[data-im]', el); if (i) i.onclick = () => bigPic(p.slab); }; show('');
-    if (c.grade.by !== 'PSA' || !/^\d{7,10}$/.test(no)) return; let r = c.slab.psa; if (!r || r.no !== no || Date.now() - r.at > 30 * 864e5) { if (looked === no) return; looked = no; show('<div class="row"><span>PSA record</span><span>Checking…</span></div>'); const f = await val.psa(no); if (x !== c || !el.isConnected) return; if (!f) return show('<div class="row"><span>PSA record</span><span>Not available right now</span></div>'); r = { ...f, no, at: Date.now() }; c.slab = { ...c.slab, psa: r }; if (store) db.put(store, c).catch(fail); }
+    if (c.grade.by !== 'PSA' || !/^\d{7,10}$/.test(no)) return; let r = c.slab.psa; if (!r || r.no !== no || Date.now() - r.at > 30 * 864e5) { if (looked === no) return; looked = no; show('<div class="row"><span>PSA record</span><span>Checking…</span></div>'); const f = await val.psa(no); if (x !== c || !el.isConnected) return; if (!f) return show('<div class="row"><span>PSA record</span><span>Not available right now</span></div>'); r = { ...f, no, at: Date.now() }; c.slab = { ...c.slab, psa: r }; if (store) write(c).catch(fail); }
     if (!r.found) return show(`<div class="row"><span>PSA record</span><span>No record of this number</span></div><p class="note">Check the number against the label. If it matches, be careful with this slab.</p>`);
     const words = t => String(t).toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, ' ').split(' ').filter(w => w.length > 2 && !['holo', 'full', 'art', 'pokemon', 'rare', 'reverse'].includes(w)), mine = words(cat.card(c.pid).name), theirs = words(`${r.subject} ${r.variety}`), name = mine.some(w => theirs.includes(w)), g = r.grade === c.grade.n;
     show(`<div class="row"><span>PSA record</span><b class="${name && g ? 'yes' : 'no'}">${name && g ? 'Matches' : 'Does not match'}</b></div>${name && g ? '' : `<p class="note">PSA lists this number as ${esc([r.year, r.brand, r.subject, r.number && '#' + r.number].filter(Boolean).join(' '))}, ${esc(r.label)}. The number may have been misread, so compare it with the label.</p>`}${r.pop != null ? `<div class="row"><span>Graded ${esc(r.label)}</span><span>${r.pop.toLocaleString()}</span></div>` : ''}${r.higher != null ? `<div class="row"><span>Graded higher</span><span>${r.higher.toLocaleString()}</span></div>` : ''}`);
@@ -133,11 +177,11 @@ function detail(c, changed) {
     ${store ? `<button class="btn soft" data-fix>Wrong card or version?</button><button class="btn bad" data-rm>${grp.length > 1 ? 'Remove this copy' : 'Remove card'}</button>` : ''}</div>`;
     $('.bd', s.el).scrollTop = y; const on = (q, ev, f) => { const e = $(q, s.el); if (e) e[ev] = () => { f(e); save(); draw(); }; };
     s.el.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { c.fin = +b.dataset.f; save(); draw(); }); s.el.querySelectorAll('[data-c]').forEach(b => b.onclick = () => { c = grp[b.dataset.c]; pics = null; looked = ''; draw(); });
-    s.el.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { if (b.dataset.q === '-1') { if (c.qty > 1) { c.qty--; save(); return draw(); } if (grp.length > 1) sure('Remove this copy?', `Copy ${grp.indexOf(c) + 1} (${label(c)}) will be removed.`, 'Remove copy', () => gone()); return; } if (pieces(grp) >= 999) return; const n = twinOf(c); n.photo = ''; n.touched = c.touched = 1; (c.binder ? cards : batch).push(n); db.put(store, n).catch(fail); save(); c = n; pics = null; looked = ''; draw(); toast('Copy added. Set its condition or grade below.'); });
+    s.el.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { if (b.dataset.q === '-1') { if (c.qty > 1) { c.qty--; save(); return draw(); } if (grp.length > 1) sure('Remove this copy?', `Copy ${grp.indexOf(c) + 1} (${label(c)}) will be removed.`, 'Remove copy', () => gone()); return; } if (pieces(grp) >= 999) return; const n = twinOf(c); n.photo = ''; n.touched = c.touched = 1; (c.binder ? cards : list).push(n); write(n).catch(fail); save(); c = n; pics = null; looked = ''; draw(); toast('Copy added. Set its condition or grade below.'); });
     on('#cond', 'onchange', e => { c.cond = +e.value; c.mine = 1; delete c.auto; }); on('#gr', 'onchange', e => { c.grade = e.value ? { by: e.value, n: c.grade?.n ?? 10 } : null; c.mine = 1; }); on('#gn', 'onchange', e => { c.grade = { ...c.grade, n: +e.value }; c.mine = 1; }); on('#cert', 'onchange', e => { c.slab = { ...c.slab, cert: e.value.replace(/[^\w-]/g, '').slice(0, 14) }; looked = ''; });
     check($('.ck', s.el)); official($('.psa', s.el)); const wg = $('[data-wg]', s.el); if (wg) wg.onclick = () => gradeIt(c); on('#mv', 'onchange', e => c.binder = e.value);
     on('#cv', 'onchange', e => { const n = parseFloat(e.value.replace(/[^0-9.]/g, '')); c.custom = Number.isFinite(n) ? n : null; });
-    const fx = $('[data-fix]', s.el); if (fx) fx.onclick = () => fix(c, () => { save(); draw(); }); const rm = $('[data-rm]', s.el); if (rm) rm.onclick = () => sure(grp.length > 1 ? 'Remove this copy?' : 'Remove this card?', `${k.name}${grp.length > 1 ? `, copy ${grp.indexOf(c) + 1} (${label(c)}),` : ''} will be removed${c.binder ? ' from your binder' : ' from this scan'}.`, grp.length > 1 ? 'Remove copy' : 'Remove card', () => gone());
+    const fx = $('[data-fix]', s.el); if (fx) fx.onclick = () => fix(c, () => { save(); draw(); }); const rm = $('[data-rm]', s.el); if (rm) rm.onclick = () => sure(grp.length > 1 ? 'Remove this copy?' : 'Remove this card?', `${k.name}${grp.length > 1 ? `, copy ${grp.indexOf(c) + 1} (${label(c)}),` : ''} will be removed${c.binder ? ' from your binder' : store === 'shot' ? ' from this list' : ' from this scan'}.`, grp.length > 1 ? 'Remove copy' : 'Remove card', () => gone());
     chart($('.ch', s.el), c, range, r => { range = r; draw(); });
     if (s.el.isConnected) val.ensure([c]).then(n => { if (n && s.el.isConnected) { if (!s.el.contains(document.activeElement) || !document.activeElement.matches('input')) draw(); changed?.(); } });
   }; draw();
@@ -154,7 +198,7 @@ async function gradeIt(c) {
   }; draw(); await val.ensure([c], true); busy = 0; if (s.el.isConnected) draw();
 }
 function fix(c, done) {
-  const s = sheet(`<div class="hd"><h2>Pick the right card</h2>${X}</div><div class="bd">${c.photo ? `<div class="pair"><span><img class="im" src="${c.photo}" alt="">Your card</span><span>${img(c.pid)}Current match</span></div>` : ''}<div class="tools"><input class="in" type="search" placeholder="Search name, set or number" autocomplete="off" aria-label="Search all cards"></div><div class="res"></div></div>`, { full: 1 }), r = $('.res', s.el);
+  const s = sheet(`<div class="hd"><h2>Pick the right card</h2>${X}</div><div class="bd">${c.photo ? `<div class="pair"><span><img class="im" src="${c.photo}" ${cat.wide(c.pid) ? 'data-w' : ''} alt="">Your card</span><span>${img(c.pid)}Current match</span></div>` : ''}<div class="tools"><input class="in" type="search" placeholder="Search name, set or number" autocomplete="off" aria-label="Search all cards"></div><div class="res"></div></div>`, { full: 1 }), r = $('.res', s.el);
   const show = (ids, t) => { r.innerHTML = ids.length ? `<p class="note">${t}</p>` + ids.map(id => { const k = cat.card(id); return `<button class="it" data-p="${id}">${img(id, 0, '')}<span class="g1"><b>${esc(k.name)}</b><span>${esc(sub(k))}</span></span><span class="amt">${money(cat.price(id))}</span></button>`; }).join('') : `<div class="empty"><b>No cards found</b>Try the name plus the number, like “pikachu 58”.</div>`; r.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { const id = +b.dataset.p; if (id !== c.pid) { c.was ??= c.pid; c.pid = id; c.fin = cat.defaultFinish(id); } c.ok = 1; s.done(); done(); }); };
   const base = () => show((c.alts || []).map(a => a[0]), 'Closest matches'); base(); let t; $('input', s.el).oninput = e => { clearTimeout(t); t = setTimeout(() => e.target.value.trim() ? show(cat.find(e.target.value), 'All cards') : base(), 180); };
 }
@@ -179,13 +223,13 @@ async function chart(el, c, range, setRange) {
 /* ---------- binders ---------- */
 $('#toBinders').onclick = () => { pause(); $('#gate').hidden = false; state('Paused'); cur = open = null; $('#lib').hidden = false; lib(); };
 function toScan() { open = null; $('#lib').hidden = true; $('#lib').innerHTML = ''; begin(); }
-const SCAN = `<div class="dock"><button class="btn" data-scan><svg viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M8 12h8"/></svg>Scan cards</button></div>`, DOTS = '<svg viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg>', byWorth = (a, b) => (worth(b) || 0) * b.qty - (worth(a) || 0) * a.qty;
+const SCAN = `<div class="dock"><button class="btn" data-scan><svg viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M8 12h8"/></svg>Scan cards</button><button class="btn pic2" data-ph aria-label="Identify cards in a photo"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.5 9h.01"/></svg></button></div>`, DOTS = '<svg viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg>', byWorth = (a, b) => (worth(b) || 0) * b.qty - (worth(a) || 0) * a.qty;
 const tools = () => `<div class="tools"><input class="in" type="search" placeholder="Search this binder" value="${esc(q)}" autocomplete="off" aria-label="Search this binder"><select class="in" aria-label="Sort"><option value="new">Newest</option><option value="hi">Highest value</option><option value="lo">Lowest value</option><option value="name">Name</option><option value="set">Set</option></select></div><div class="page"></div>`;
 function grid(L, l, changed) {
   $('.page', L).insertAdjacentHTML('afterend', credit(l));
   const g = () => { const w = q.toLowerCase().split(/\s+/).filter(Boolean), K = new Map(l.map(c => [c, cat.card(c.pid)])), f = l.filter(c => { const k = K.get(c); return w.every(x => `${k.name} ${k.set} ${k.no} ${k.rarity}`.toLowerCase().includes(x)); }); f.sort({ new: (a, b) => b.added - a.added, hi: byWorth, lo: (a, b) => -byWorth(a, b), name: (a, b) => K.get(a).name.localeCompare(K.get(b).name), set: (a, b) => K.get(a).set.localeCompare(K.get(b).set) || K.get(a).no.localeCompare(K.get(b).no, undefined, { numeric: true }) }[sort]);
       const P = $('.page', L), G = new Map(); for (const c of f) { const k = `${c.pid}:${c.fin}`; G.has(k) ? G.get(k).push(c) : G.set(k, [c]); }
-      P.innerHTML = [...G.values()].map(g => { const c = g.reduce((a, b) => (worth(b) || 0) > (worth(a) || 0) ? b : a), k = K.get(c), v = worth(c), n = pieces(g); return `<button class="cd" data-id="${c.id}">${img(c.pid)}<span class="tag ${v >= hot ? 'hi' : ''}">${money(v)}</span>${n > 1 ? `<span class="q">×${n}</span>` : ''}<b>${esc(k.name)}</b><span>${esc(g.some(x => label(x) !== label(c)) ? 'Mixed grades or conditions' : c.grade || c.cond ? label(c) : k.set)}</span></button>`; }).join(''); P.querySelectorAll('[data-id]').forEach(e => e.onclick = () => detail(l.find(c => c.id === e.dataset.id), changed)); }; g(); $('input', L).oninput = e => { q = e.target.value; g(); }; const so = $('select', L); so.value = sort; so.onchange = () => { sort = so.value; g(); };
+      P.innerHTML = [...G.values()].map(g => { const c = g.reduce((a, b) => (worth(b) || 0) > (worth(a) || 0) ? b : a), k = K.get(c), v = worth(c), n = pieces(g); return `<button class="cd" data-id="${c.id}"><span class="pic">${img(c.pid)}<span class="tag ${v >= hot ? 'hi' : ''}">${money(v)}</span>${n > 1 ? `<span class="q">×${n}</span>` : ''}</span><b>${esc(k.name)}</b><span>${esc(g.some(x => label(x) !== label(c)) ? 'Mixed grades or conditions' : c.grade || c.cond ? label(c) : k.set)}</span></button>`; }).join(''); P.querySelectorAll('[data-id]').forEach(e => e.onclick = () => detail(l.find(c => c.id === e.dataset.id), changed)); }; g(); $('input', L).oninput = e => { q = e.target.value; g(); }; const so = $('select', L); so.value = sort; so.onchange = () => { sort = so.value; g(); };
 }
 const SHARE = '<svg viewBox="0 0 24 24"><path d="M12 15V4M8 7.5L12 3.5l4 4M6 11H5v9h14v-9h-1"/></svg>';
 function lib() {
@@ -202,7 +246,7 @@ function lib() {
     $('[data-back]', L).onclick = () => { cur = null; lib(); }; $('[data-opt]', L).onclick = () => { const s = sheet(`<div class="hd"><h2>${esc(b.name)}</h2>${X}</div><div class="ft"><button class="btn soft" data-r>Rename binder</button><button class="btn bad" data-d>Delete binder</button></div>`); $('[data-r]', s.el).onclick = () => { s.done(); ask('Rename binder', b.name, n => { b.name = n; db.put('binders', b).catch(fail); lib(); }); }; $('[data-d]', s.el).onclick = () => { s.done(); sure('Delete this binder?', `${b.name} and its ${nPlural(pieces(l))} will be deleted. This cannot be undone.${shareOf(b.id) ? ' Everyone you share it with loses access too.' : ''}`, 'Delete binder', async () => { try { await db.del('cards', l.map(c => c.id)); await db.del('photos', l.map(c => c.id)); await db.del('binders', b.id); } catch (e) { return fail(e); } cards = cards.filter(c => c.binder !== b.id); binders = binders.filter(x => x !== b); cur = null; lib(); }); }; };
     if (l.length) { grid(L, l, lib); $('[data-share]', L).onclick = () => shareHow(b.name, l, b.id); }
   }
-  $('[data-scan]', L).onclick = toScan; priceUp(cur ? cards.filter(c => c.binder === cur) : [...cards, ...friends.flatMap(f => f.cards)]);
+  $('[data-scan]', L).onclick = toScan; $('[data-ph]', L).onclick = () => $('#pick').click(); priceUp(cur ? cards.filter(c => c.binder === cur) : [...cards, ...friends.flatMap(f => f.cards)]);
 }
 async function overTime() {
   const s = sheet(`<div class="hd"><h2>Value over time</h2>${X}</div><div class="bd"><div class="ch"><header><b>${money(sum(cards))}</b><span></span></header><div class="none">Loading…</div></div><div class="mv"></div><p class="note">What the cards you have today were worth on past dates. Cards you added or removed since are not tracked. Graded and worn copies are assumed to move in step with the near mint price.</p></div>`, { full: 1 }); let t, range = 30;
@@ -321,9 +365,9 @@ const reload = async () => { [binders, cards, batch] = await Promise.all(['binde
 const devfile = ['localhost', '127.0.0.1'].includes(location.hostname) && new URLSearchParams(location.search).get('video');   // test hook, local only
 $('#start').disabled = true; $('#start').textContent = 'Loading cards…';
 try {
-  scan.setHot(hot); await Promise.all([cat.load(), reload(), wear.rules().catch(() => {}), scan.boot({ found, count: counted, more, value: (pid, slab) => { const a = val.appraise({ pid, fin: cat.defaultFinish(pid), cond: 0, custom: null, grade: slab }); return a.how === 'wait' ? null : a.v; }, tap: pid => { const c = batch.find(c => c.pid === pid || c.was === pid || c.same?.includes(pid)); if (c) detail(c, hud); }, lost: () => { $('#gate').hidden = false; state('Camera off'); }, idle: v => { const h = $('#hint'); h.hidden = !v; if (v) h.textContent = 'Hold a card or binder page in view'; }, error: () => state('Scanner error') })]);
+  scan.setHot(hot); await Promise.all([cat.load(), reload(), wear.rules().catch(() => {}), scan.boot({ found, count: counted, more, value: (pid, slab) => { const a = val.appraise({ pid, fin: cat.defaultFinish(pid), cond: 0, custom: null, grade: slab }); return a.how === 'wait' ? null : a.v; }, tap: pid => { const c = batch.find(c => c.pid === pid || c.was === pid || c.same?.includes(pid)); if (c) detail(c, hud); }, lost: () => { $('#gate').hidden = false; state('Camera off'); }, stalled: () => { console.warn('Camera picture froze, reopening it'); pause(); begin(); }, idle: v => { const h = $('#hint'); h.hidden = !v; if (v) h.textContent = 'Hold a card or binder page in view'; }, error: () => state('Scanner error') })]);
   try { delete sessionStorage.lost; } catch {}
-  hud(); state('Ready'); $('#start').disabled = false; $('#start').textContent = 'Start scanning'; sync(); refresh(1); if (linked()) await show(location.hash); else if (devfile) begin(devfile);
+  hud(); state('Ready'); $('#start').disabled = false; $('#start').textContent = 'Start scanning'; document.querySelectorAll('[data-photo]').forEach(b => b.disabled = false); sync(); refresh(1); if (linked()) await show(location.hash); else if (devfile) begin(devfile);
   $('#start').addEventListener('click', () => localStorage.cam = 1);
 } catch (e) { console.error(e); state('Not loaded'); $('#gatemsg').textContent = 'The card database could not load. Check your connection, then reopen the app.'; $('#start').textContent = 'Try again'; $('#start').disabled = false; $('#start').onclick = () => location.reload(); }
 if (devfile) window.__scan = { scan, cat, get batch() { return batch; } };

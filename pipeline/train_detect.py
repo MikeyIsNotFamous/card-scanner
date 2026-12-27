@@ -1,4 +1,4 @@
-"""Train the card finder on generated binder pages. usage: python train_detect.py <work> <minutes>
+"""Train the card finder on generated binder pages. usage: python train_detect.py <work> <minutes> [continue]
 Output at stride 8: centre heatmap + offsets to the card's 4 corners (in the card's own upright order)."""
 import sys, time, math, glob, random, numpy as np, cv2, torch, torch.nn as nn, torch.nn.functional as F, timm
 H, W, ST = 512, 288, 8
@@ -6,7 +6,7 @@ class Synth(torch.utils.data.IterableDataset):
     def __init__(s, work): s.w = work
     def __iter__(s):
         cv2.setNumThreads(1); wi = torch.utils.data.get_worker_info(); sd = (wi.seed if wi else 0) % 2**31; random.seed(sd); np.random.seed(sd)
-        s.X = np.load(f'{s.w}/cards.npy', mmap_mode='r'); s.ok = np.where(np.load(f'{s.w}/ok.npy'))[0]; s.bg = glob.glob(f'{s.w}/coco/val2017/*.jpg')
+        s.X = np.load(f'{s.w}/cards.npy', mmap_mode='r'); s.ok = np.where(np.load(f'{s.w}/ok.npy'))[0]; s.bg = glob.glob(f'{s.w}/coco/val2017/*.jpg'); s.side = np.load(f'{s.w}/sideways.npy')      # BREAK and LEGEND cards, stored a quarter turned
         while True: yield s.make()
     def back(s, h, w):
         if random.random() < .12: im = np.full((h, w, 3), np.random.randint(0, 256, 3), np.uint8)
@@ -15,7 +15,8 @@ class Synth(torch.utils.data.IterableDataset):
             im = cv2.resize(im, None, fx=k + 1e-3, fy=k + 1e-3); y, x = random.randint(0, im.shape[0] - h), random.randint(0, im.shape[1] - w); im = im[y:y + h, x:x + w]
         return im.astype(np.float32)
     def card(s, w, h):
-        c = cv2.resize(np.asarray(s.X[random.choice(s.ok)]), (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)
+        p = np.asarray(s.X[random.choice(s.ok)]) if random.random() > .1 else s.side[random.randrange(len(s.side))][::(d := random.choice((1, -1))), ::d]   # their art can lie either way in a pocket
+        c = cv2.resize(np.ascontiguousarray(p), (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)
         m = np.zeros((h, w), np.uint8); r = max(1, int(w * .045)); cv2.rectangle(m, (r, 0), (w - r - 1, h - 1), 255, -1); cv2.rectangle(m, (0, r), (w - 1, h - r - 1), 255, -1)
         for p in ((r, r), (w - r - 1, r), (r, h - r - 1), (w - r - 1, h - r - 1)): cv2.circle(m, p, r, 255, -1)
         return c, m.astype(np.float32)[..., None] / 255
@@ -107,10 +108,10 @@ def decode(hm, cr, th=.35):
     for y, x in pk[0].nonzero().tolist(): r.append((hm[0, y, x].item(), ((cr[:, y, x].view(4, 2) + torch.tensor([x + .5, y + .5], device=cr.device)) * ST).cpu().numpy()))
     return sorted(r, key=lambda t: -t[0])
 if __name__ == '__main__':
-    work, mins = sys.argv[1], float(sys.argv[2]); net = Det().cuda(); torch.backends.cudnn.benchmark = True
+    work, mins = sys.argv[1], float(sys.argv[2]); more = 'continue' in sys.argv; net = Det(not more); more and net.load_state_dict(torch.load(f'{work}/detect.pt')); net = net.cuda(); LR = 6e-4 if more else 2e-3; torch.backends.cudnn.benchmark = True
     dl = iter(torch.utils.data.DataLoader(Synth(work), batch_size=32, num_workers=9, pin_memory=True, prefetch_factor=4, persistent_workers=True))
     val = [next(dl) for _ in range(8)]
-    opt = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=.01); sc = torch.amp.GradScaler(); ema = {k: v.clone() for k, v in net.state_dict().items()}
+    opt = torch.optim.AdamW(net.parameters(), LR, weight_decay=.01); sc = torch.amp.GradScaler(); ema = {k: v.clone() for k, v in net.state_dict().items()}
     def evaluate():
         net.eval(); tp = fp = fn = 0; er = []
         with torch.no_grad():
@@ -126,7 +127,7 @@ if __name__ == '__main__':
         net.train(); return f'precision {tp/max(1,tp+fp):.3f} recall {tp/max(1,tp+fn):.3f} corner error {np.mean(er) if er else 9:.4f} of card size'
     t0 = last = time.time(); step = 0
     while (p := (time.time() - t0) / 60 / mins) < 1:
-        for g in opt.param_groups: g['lr'] = 2e-3 * min(1, (step + 1) / 200) * (.5 + .5 * math.cos(math.pi * p) + .01)
+        for g in opt.param_groups: g['lr'] = LR * min(1, (step + 1) / 200) * (.5 + .5 * math.cos(math.pi * p) + .01)
         x, h, c, w = [t.cuda(non_blocking=True) for t in next(dl)]
         with torch.autocast('cuda', torch.float16): P, C = net((x.float() / 255))
         P = P.float()[:, 0].clamp(1e-5, 1 - 1e-5); pos = h.eq(1); n = pos.sum().clamp(1)

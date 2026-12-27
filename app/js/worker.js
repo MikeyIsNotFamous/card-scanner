@@ -1,9 +1,9 @@
 /* Finds, tracks and identifies cards off the main thread. */
 importScripts('../vendor/ort.wasm.min.js', 'label.js', 'square.js');
 ort.env.wasm.numThreads = 1; ort.env.wasm.wasmPaths = new URL('../vendor/', self.location.href).href;
-const DW = 288, DH = 512, ST = 8, GW = DW / ST, GH = DH / ST, EW = 160, EH = 224;
+const SHORT = 288, LONG = 512, ST = 8, EW = 160, EH = 224;
 let det, emb, cond, idx, rows, spec, N, DIM, cfg, tracks = [], nextId = 1, frameNo = 0;
-const dc = new OffscreenCanvas(DW, DH), dx = dc.getContext('2d', { willReadFrequently: true });
+const pads = {}, pad = (w, h) => pads[w + 'x' + h] ||= new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true });
 const levels = [1, 2, 4].map(() => { const c = new OffscreenCanvas(4, 4); return { c, x: c.getContext('2d', { willReadFrequently: true }), d: null }; });
 
 async function init(base) {
@@ -18,22 +18,30 @@ async function init(base) {
 let extras;
 
 /* ---------- finding cards ---------- */
-async function detect(bmp) {
-  const s = Math.min(DW / bmp.width, DH / bmp.height), ox = (DW - bmp.width * s) / 2, oy = (DH - bmp.height * s) / 2;
-  dx.fillStyle = '#000'; dx.fillRect(0, 0, DW, DH); dx.imageSmoothingQuality = 'medium'; dx.drawImage(bmp, ox, oy, bmp.width * s, bmp.height * s);
-  const p = dx.getImageData(0, 0, DW, DH).data, n = DW * DH, f = new Float32Array(n * 3);
+/* One look for cards. side: turn the picture a quarter first, because the finder only gets the corners right on roughly upright cards. */
+async function look(bmp, W, H, side, k = 1) {
+  const bw = side ? bmp.height : bmp.width, bh = side ? bmp.width : bmp.height, s = Math.min(W / bw, H / bh) * k, ox = (W - bw * s) / 2, oy = (H - bh * s) / 2, x = pad(W, H), GW = W / ST, GH = H / ST;
+  x.setTransform(1, 0, 0, 1, 0, 0); x.fillStyle = '#000'; x.fillRect(0, 0, W, H); x.imageSmoothingQuality = 'medium'; side ? x.setTransform(0, s, -s, 0, ox + s * bmp.height, oy) : x.setTransform(s, 0, 0, s, ox, oy); x.drawImage(bmp, 0, 0);
+  const p = x.getImageData(0, 0, W, H).data, n = W * H, f = new Float32Array(n * 3);
   for (let i = 0, j = 0; i < n; i++, j += 4) { f[i] = p[j] / 255; f[i + n] = p[j + 1] / 255; f[i + 2 * n] = p[j + 2] / 255; }
-  const out = await det.run({ image: new ort.Tensor('float32', f, [1, 3, DH, DW]) }), h = out.heat.data, c = out.corners.data, G = GW * GH, r = [];
+  const out = await det.run({ image: new ort.Tensor('float32', f, [1, 3, H, W]) }), h = out.heat.data, c = out.corners.data, G = GW * GH, r = [];
   for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) {
     const k = y * GW + x, v = h[k]; if (v < cfg.detect) continue;
     let peak = true;
     for (let a = -1; a < 2 && peak; a++) for (let b = -1; b < 2; b++) { const X = x + b, Y = y + a; if (X >= 0 && Y >= 0 && X < GW && Y < GH && h[Y * GW + X] > v) { peak = false; break; } }
     if (!peak) continue;
-    const q = []; for (let i = 0; i < 4; i++) q.push(((c[2 * i * G + k] + x + .5) * ST - ox) / s, ((c[(2 * i + 1) * G + k] + y + .5) * ST - oy) / s);
-    const sz = size(q); if (sz * s > 18) r.push({ q, v, c: centre(q), sz });
+    const q = []; for (let i = 0; i < 4; i++) { const X = ((c[2 * i * G + k] + x + .5) * ST - ox) / s, Y = ((c[(2 * i + 1) * G + k] + y + .5) * ST - oy) / s; side ? q.push(Y, bmp.height - X) : q.push(X, Y); }
+    const sz = size(q); if (sz * s > 18) r.push({ q, v, c: centre(q), sz, side });
   }
   r.sort((a, b) => b.v - a.v);
   return r.filter((a, i) => !r.slice(0, i).some(b => Math.hypot(a.c[0] - b.c[0], a.c[1] - b.c[1]) < .45 * Math.min(a.sz, b.sz)));
+}
+/* Cards in a video frame. The second, turned look only runs when the first sees nothing or a sideways card is being followed. */
+async function detect(bmp) {
+  const tall = bmp.height >= bmp.width, A = await look(bmp, tall ? SHORT : LONG, tall ? LONG : SHORT, 0); if (A.length && !tracks.some(t => t.side && t.miss < 6)) return A;
+  const B = await look(bmp, tall ? LONG : SHORT, tall ? SHORT : LONG, 1), near = (a, b) => Math.hypot(a.c[0] - b.c[0], a.c[1] - b.c[1]) < .5 * Math.max(a.sz, b.sz), out = [];
+  for (const a of A) { const b = B.find(b => near(a, b)), t = b && tracks.reduce((m, t) => near(t, a) && (!m || Math.hypot(t.c[0] - a.c[0], t.c[1] - a.c[1]) < Math.hypot(m.c[0] - a.c[0], m.c[1] - a.c[1])) ? t : m, null); out.push(t?.side ? b : a); }
+  return [...out, ...B.filter(b => !A.some(a => near(a, b)))];
 }
 const centre = q => [(q[0] + q[2] + q[4] + q[6]) / 4, (q[1] + q[3] + q[5] + q[7]) / 4];
 const size = q => { let a = 0; for (let i = 0; i < 8; i += 2) a += q[i] * q[(i + 3) % 8] - q[(i + 2) % 8] * q[i + 1]; return Math.sqrt(Math.abs(a) / 2); };
@@ -48,18 +56,18 @@ function associate(ds) {
   }
   const pairs = []; for (const t of tracks) for (const d of ds) { const e = Math.hypot(d.c[0] - t.c[0] - sh[0], d.c[1] - t.c[1] - sh[1]) / t.sz; if (e < .5 && d.sz / t.sz < 1.6 && t.sz / d.sz < 1.6) pairs.push([e, t, d]); }
   pairs.sort((a, b) => a[0] - b[0]); for (const t of tracks) t.hit = false;
-  for (const [, t, d] of pairs) { if (t.hit || d.used) continue; t.hit = d.used = true; t.q = d.q; t.c = d.c; t.sz = d.sz; t.miss = 0; t.seen++; }
+  for (const [, t, d] of pairs) { if (t.hit || d.used) continue; t.hit = d.used = true; if (d.side !== t.was) { t.was = d.side; if (!t.lock) { t.sum.fill(0); t.n = 0; } } t.q = d.q; t.c = d.c; t.sz = d.sz; t.miss = 0; t.seen++; }
   for (const t of tracks) if (!t.hit) { t.miss++; t.c = [t.c[0] + sh[0], t.c[1] + sh[1]]; t.q = t.q.map((v, i) => v + sh[i & 1]); }
   tracks = tracks.filter(t => t.miss < 6);
-  for (const d of ds) if (!d.used) tracks.push({ id: nextId++, q: d.q, c: d.c, sz: d.sz, miss: 0, seen: 1, hit: true, looks: 0, reads: [], worn: [], sum: new Float32Array(DIM), n: 0, bad: 0, last: 0, lock: null, turn: 0 });
+  for (const d of ds) if (!d.used) tracks.push({ id: nextId++, q: d.q, c: d.c, sz: d.sz, miss: 0, seen: 1, hit: true, looks: 0, reads: [], worn: [], sum: new Float32Array(DIM), n: 0, bad: 0, last: 0, lock: null, turn: 0, side: d.side, was: d.side, fail: 0 });
 }
 
 /* ---------- identifying ---------- */
 const wide = q => Math.min(Math.hypot(q[2] - q[0], q[3] - q[1]), Math.hypot(q[4] - q[6], q[5] - q[7]));
+function pixels(bmp, li) { const L = levels[li], k = 1 << li; if (!L.d) { const W = Math.round(bmp.width / k), H = Math.round(bmp.height / k); if (L.c.width !== W || L.c.height !== H) { L.c.width = W; L.c.height = H; } L.x.imageSmoothingQuality = 'high'; L.x.drawImage(bmp, 0, 0, W, H); L.d = L.x.getImageData(0, 0, W, H); } return L.d; }
 function warp(bmp, q, turn, OW = EW, OH = EH, [u0, u1, v0, v1] = [0, 1, 0, 1]) {
-  const w = wide(q) * (u1 - u0), li = w > OW * 3 ? 2 : w > OW * 1.5 ? 1 : 0, L = levels[li], k = 1 << li;
-  if (!L.d) { const W = Math.round(bmp.width / k), H = Math.round(bmp.height / k); if (L.c.width !== W || L.c.height !== H) { L.c.width = W; L.c.height = H; } L.x.imageSmoothingQuality = 'high'; L.x.drawImage(bmp, 0, 0, W, H); L.d = L.x.getImageData(0, 0, W, H); }
-  return Square.cut(L.d, (turn ? [...q.slice(4), ...q.slice(0, 4)] : q).map(v => v / k), OW, OH, [u0, u1, v0, v1]);
+  const w = wide(q) * (u1 - u0), li = w > OW * 3 ? 2 : w > OW * 1.5 ? 1 : 0, k = 1 << li;
+  return Square.cut(pixels(bmp, li), (turn ? [...q.slice(4), ...q.slice(0, 4)] : q).map(v => v / k), OW, OH, [u0, u1, v0, v1]);
 }
 /* A point given in card units, in frame pixels */
 function at(q, turn, u, v) { if (turn) { u = 1 - u; v = 1 - v; } const T = [q[0] + (q[2] - q[0]) * u, q[1] + (q[3] - q[1]) * u], B = [q[6] + (q[4] - q[6]) * u, q[7] + (q[5] - q[7]) * u]; return [T[0] + (B[0] - T[0]) * v, T[1] + (B[1] - T[1]) * v]; }
@@ -110,20 +118,21 @@ const FITS = [0, .045, .085], card = t => { if (!t.fit) return t.q; const [x, y]
 const few = () => tracks.filter(t => t.hit).length < 5;   // slabs are too big for a binder page of them to be in view
 async function tune(t, bmp) { let b = -1, f = 0; const old = t.fit; for (const x of FITS) { t.fit = x; const s = search(await embed(warp(bmp, card(t), t.turn)), 1)[0][0]; if (s > b + .02) { b = s; f = x; } } t.fit = f; if (f !== old) { t.sum.fill(0); t.n = 0; } }
 async function identify(t, bmp) {
-  t.last = frameNo; t.tries = t.lock ? 0 : (t.tries || 0) + 1; if (t.tries % 6 === 3 && few()) await tune(t, bmp); const px = warp(bmp, card(t), t.turn), v = await embed(px);
+  t.last = frameNo; t.tries = t.lock ? 0 : (t.tries || 0) + 1; if (t.tries % 6 === 3 && few()) await tune(t, bmp); let px = warp(bmp, card(t), t.turn), v = await embed(px);
   if (t.lock) {                                    // still the same card, or was the page turned?
     if (simTo(v, t.lock.i) >= cfg.keep) { t.bad = 0; return; }
     t.bad++;                                       // hide the price until this is settled
     const top = search(v, 1)[0]; if ((top[1] === t.lock.i || top[0] < cfg.sure) && t.bad < 5) return;
     t.id = nextId++; t.lock = null; t.looks = 0; t.reads = []; t.worn = []; t.slab = t.wear = t.sure = null; t.sum.fill(0); t.n = 0; t.bad = 0;
   }
-  const one = search(v);
-  if (one[0][0] < cfg.maybe) { if (++t.bad % 3 === 0) { t.turn ^= 1; t.sum.fill(0); t.n = 0; } return; }
+  let one = search(v);
+  if (one[0][0] < cfg.maybe) { const px2 = warp(bmp, card(t), t.turn ^ 1), v2 = await embed(px2), o = search(v2); if (o[0][0] > one[0][0] + .05 && o[0][0] >= cfg.maybe) { t.turn ^= 1; t.sum.fill(0); t.n = 0; px = px2; v = v2; one = o; } }   // upside down?
+  if (one[0][0] < cfg.maybe) { t.bad++; if (++t.fail % 3 === 0) t.side = t.fail < 15 ? +!t.side : 0; return; }   // neither way up fits: try it as a sideways card
   for (let j = 0; j < DIM; j++) t.sum[j] += v[j]; t.n++;
   const top = prefer(search(t.sum)), agree = one[0][1] === top[0][1] || one[0][0] - simTo(v, top[0][1]) < .03;
   if (!agree) { if (++t.bad > 3) { t.sum.fill(0); t.n = 0; t.bad = 0; } return; }
   if ((one[0][0] >= cfg.sure && t.n >= 2) || (t.n >= 4 && top[0][0] >= cfg.sure)) {
-    t.bad = 0; t.lock = { i: top[0][1], score: top[0][0], alts: top.map(([s, i]) => [rows[i], +s.toFixed(3)]), px };
+    t.bad = t.fail = 0; t.side = t.was; t.lock = { i: top[0][1], score: top[0][0], alts: top.map(([s, i]) => [rows[i], +s.toFixed(3)]), px };
   }
 }
 /* A close-up photo of one side: square the card up from the on-screen guide, then look for wear */
@@ -138,10 +147,51 @@ async function judge({ judge: b, guide, pid }) {
   for (let y = 24; y < ph - 24; y += 2) for (let x = 24; x < pw - 24; x += 2) { const i = (y * pw + x) * 4, g = j => px[j] + 2 * px[j + 1] + px[j + 2]; if (px[i] > 251 && px[i + 1] > 251 && px[i + 2] > 251) glare++; sharp += Math.abs(4 * g(i) - g(i - 4) - g(i + 4) - g(i - pw * 4) - g(i + pw * 4)) / 4; n++; }
   const o = await wear(px, pw, ph); postMessage({ judged: { found: true, q, w: wide(q), isBack, other: !isBack && best[0] >= cfg.sure && mine < best[0] - .12, glare: glare / n, sharp: sharp / n, centre: Square.centring(img, q), score: o.s, map: [...o.map], dims: o.dims, px, pw, ph } }, [px.buffer]);
 }
-self.onmessage = async ({ data: m }) => {
+/* For cards we could not name: is this a full card, or the back of one, or a scrap cut off by the edge of the photo or lying on another card? */
+function whole(k, list, b) {
+  if (backness(k.v) > .55) return false; const m = k.sz * .1; if (k.q.some((v, i) => v < -m || v > (i & 1 ? b.height : b.width) + m)) return false;
+  const best = Math.max(0, ...list.filter(o => o.s >= cfg.sure).map(o => o.sz)); if (k.sz < best * .5) return false;
+  return !list.some(o => within(k.c, o.q));
+}
+const within = ([x, y], q) => { let c = false; for (let i = 0, j = 6; i < 8; j = i, i += 2) if (q[i + 1] > y !== q[j + 1] > y && x < (q[j] - q[i]) * (y - q[i + 1]) / (q[j + 1] - q[i + 1]) + q[i]) c = !c; return c; };
+/* Every card in one photo. No second frame to fall back on, so it looks at several sizes and both ways round. */
+async function still({ still: b }) {
+  await extras; for (const l of levels) l.d = null; const r = Math.min(b.width, b.height) / Math.max(b.width, b.height), dim = k => { const l = LONG * k, s = Math.max(SHORT / 2, Math.ceil(l * r / 32) * 32); return b.height >= b.width ? [s, l] : [l, s]; }, all = [], P = [[1, 0], [1, 1], [2, 0], [2, 1], [1, 0, .6], [1, 1, .6]];
+  for (const [i, [k, side, zoom]] of P.entries()) { postMessage({ step: ['find', i, P.length] }); const [w, h] = dim(k); all.push(...await look(b, side ? h : w, side ? w : h, side, zoom)); }
+  all.sort((x, y) => y.v - x.v); const G = []; for (const d of all) { const g = G.find(g => Math.hypot(g[0].c[0] - d.c[0], g[0].c[1] - d.c[1]) < .4 * Math.min(g[0].sz, d.sz) && d.sz / g[0].sz < 1.7 && g[0].sz / d.sz < 1.7); g ? g.push(d) : G.push([d]); }
+  const kept = []; let spent = 0;
+  for (const [i, g] of G.entries()) {
+    postMessage({ step: ['name', i, G.length] }); let best = null; const tries = [g.filter(d => !d.side), g.filter(d => d.side)], row = [0, 1, 2].flatMap(n => tries.map(t => t[n])).filter(Boolean);
+    const test = async (q, side) => { for (const turn of [0, 1]) { const px = warp(b, q, turn), v = await embed(px), s = search(v, 1)[0][0]; if (!best || s > best.s) best = { s, v, q, turn, px, side }; } };
+    for (const d of row) { await test(d.q, d.side); if (best.s > .8) break; }
+    if (best.s < .8 && best.s > .35) { const q = Square.refine(pixels(b, 0), best.q, .1); if (q) await test(q, best.side); for (const f of FITS.slice(1)) if (best.s < .7) await test(card({ q: best.q, fit: f }), best.side); }
+    if (best.s < cfg.sure) {                           // still unclear: zoom in on just this spot and look again
+      const [cx, cy] = centre(best.q), z = size(best.q); for (const m of [2, 3.2]) { const e = Math.round(z * m), x0 = Math.round(cx - e / 2), y0 = Math.round(cy - e / 2), c = new OffscreenCanvas(e, e); c.getContext('2d').drawImage(b, -x0, -y0); for (const side of [0, 1]) for (const d of (await look(c, 320, 320, side)).filter(d => Math.hypot(d.c[0] - e / 2, d.c[1] - e / 2) < z * .5).slice(0, 2)) if (best.s < .8) await test(d.q.map((v, i) => v + (i & 1 ? y0 : x0)), side); }
+      // or the outline is a little off: nudge its tilt and size while the match keeps getting better. Asks for a stronger match, since it tried more.
+      const before = best, t0 = performance.now(); if (spent < 2500 && whole({ ...best, c: centre(best.q), sz: size(best.q) }, [], b)) for (const start of [before, ...[0, 1].filter(x => x !== before.side).flatMap(x => g.filter(d => d.side === x).slice(0, 1))]) for (let n = 0, now = { s: 0, q: start.q, side: start.side }; n < 4 && best.s < .8 && spent + performance.now() - t0 < 2500; n++) {
+        const was = best; best = now; for (const [a, k] of [[.1, 1], [-.1, 1], [.2, 1], [-.2, 1], [0, 1.09], [0, .92]]) { const [x, y] = centre(now.q), C = Math.cos(a) * k, D = Math.sin(a) * k; await test([0, 2, 4, 6].flatMap(i => { const X = now.q[i] - x, Y = now.q[i + 1] - y; return [x + X * C - Y * D, y + X * D + Y * C]; }), now.side); }
+        const better = best.s > now.s + .01; now = best; if (was.s >= best.s) best = was; if (!better) break;
+      }
+      spent += performance.now() - t0; if (best !== before && best.s < cfg.sure + .04) best = before;
+    }
+    kept.push({ ...best, c: centre(best.q), sz: size(best.q), heat: g[0].v });
+  }
+  kept.sort((x, y) => y.s - x.s); const list = []; for (const k of kept) if ((k.s >= cfg.maybe || k.heat > .6) && !list.some(o => Math.hypot(o.c[0] - k.c[0], o.c[1] - k.c[1]) < .5 * Math.max(o.sz, k.sz)) && (k.s >= cfg.sure || whole(k, list, b))) list.push({ ...k, miss: 0, looks: 0, reads: [] });
+  list.sort((x, y) => x.c[1] - y.c[1]); for (let i = 0; i < list.length;) { let j = i + 1; while (j < list.length && list[j].c[1] - list[i].c[1] < list[i].sz * .45) j++; list.splice(i, j - i, ...list.slice(i, j).sort((x, y) => x.c[0] - y.c[0])); i = j; }   // reading order
+  tracks = list; const out = [], bufs = [];
+  for (const [i, t] of list.entries()) {
+    const known = t.s >= cfg.maybe, top = known ? prefer(search(t.v)) : []; if (known && Label.ready && wide(t.q) > 110) { postMessage({ step: ['read', i, list.length] }); await readLabel(t, b); }
+    const o = { q: t.q, row: known ? rows[top[0][1]] : -1, score: t.s, alts: top.map(([s, i]) => [rows[i], +s.toFixed(3)]), px: t.px, slab: t.slab?.n != null ? t.slab : null }; if (o.slab) { o.pic = warp(b, card(t), t.turn, SW, SH, SLAB); o.w = SW; o.h = SH; bufs.push(o.pic.buffer); } bufs.push(o.px.buffer); out.push(o);
+  }
+  const cases = list.filter(t => t.slab).map(t => [[-.18, -.52], [1.18, -.52], [1.18, 1.1], [-.18, 1.1]].flatMap(([u, v]) => at(card(t), t.turn, u, v))), cards = out.filter((o, i) => o.score >= cfg.sure || !cases.some(q => within(list[i].c, q)));   // a slab's label is not a card
+  tracks = []; for (const l of levels) l.d = null; b.close(); postMessage({ looked: { cards } }, bufs);
+}
+/* One job at a time, in the order they arrive */
+let line = Promise.resolve(); self.onmessage = e => { line = line.then(() => handle(e)); };
+async function handle({ data: m }) {
   try {
-    if (m.init) { await init(m.init); return postMessage({ ready: true, n: N }); }
-    if (m.reset) { tracks = []; return; } if (m.judge) return await judge(m);
+    if (m.init) { nextId = m.first || 1; await init(m.init); return postMessage({ ready: true, n: N }); }
+    if (m.reset) { tracks = []; return; } if (m.judge) return await judge(m); if (m.still) return await still(m);
     const t0 = performance.now(), b = m.frame; frameNo++; for (const l of levels) l.d = null;
     associate(await detect(b)); const t1 = performance.now();
     // new cards first, then re-check known ones in turn, within a time budget
@@ -153,5 +203,5 @@ self.onmessage = async ({ data: m }) => {
     }
     await extra(b); const more = []; for (const t of tracks) if (t.fresh && t.lock) { t.fresh = false; const m = { id: t.id, row: rows[t.lock.i], slab: t.slab, sure: t.sure, wear: t.wear }; if (t.slab) { m.px = warp(b, card(t), t.turn, SW, SH, SLAB); m.w = SW; m.h = SH; px.push(m.px.buffer); } more.push(m); }
     b.close(); postMessage({ frame: true, w: m.w, h: m.h, tracks: tracks.filter(t => t.seen > 1 || t.lock).map(t => ({ id: t.id, q: t.q, row: t.lock && !t.bad ? rows[t.lock.i] : -1, miss: t.miss, slab: t.slab && { by: t.slab.by, n: t.slab.n } })), found: out, more, ms: [t1 - t0, performance.now() - t1] }, px);
-  } catch (e) { m.frame?.close?.(); if (m.judge) return postMessage({ judged: { error: String(e && e.message || e) } }); postMessage({ error: String(e && e.message || e), fatal: !!m.init }); }
-};
+  } catch (e) { m.frame?.close?.(); const said = { error: String(e && e.message || e) }; if (m.judge) return postMessage({ judged: said }); if (m.still) { tracks = []; return postMessage({ looked: said }); } postMessage({ error: String(e && e.message || e), fatal: !!m.init }); }
+}

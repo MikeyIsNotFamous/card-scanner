@@ -6,11 +6,17 @@ raw, img, M = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]);
 cfg = json.loads((M / 'config.json').read_text()); D = cfg['dim']; rows = np.fromfile(M / 'index_rows.bin', np.int32); idx = np.fromfile(M / 'index.bin', np.int8).reshape(-1, D)
 P = load_products(raw); G = {g['groupId']: g['name'] for c in (3, 85) for g in json.load(open(f'{raw}/groups_{c}.json', encoding='utf8'))}
 have = set(rows.tolist()); new = [i for i, p in P.items() if p['imageCount'] and i not in have]
+def upright(i, im):
+    """BREAK and LEGEND cards are printed sideways. Turned a quarter they have the shape of any other card."""
+    if im is None: return None
+    h, w = im.shape[:2]
+    if 1.2 < w / h < 1.6 and 'set of' not in P[i]['name'].lower(): return cv2.rotate(im, cv2.ROTATE_90_CLOCKWISE)
+    return im if 1.2 < h / w < 1.6 else None
 def pic(i):
     f = img / f'{i}.jpg'
     try:
         if not f.exists(): f.write_bytes(urllib.request.urlopen(urllib.request.Request(f'https://tcgplayer-cdn.tcgplayer.com/product/{i}_200w.jpg', headers={'User-Agent': 'CardScanner/1.0'}), timeout=30).read())
-        im = cv2.imdecode(np.fromfile(f, np.uint8), 1); return i, cv2.resize(im, (160, 224), interpolation=cv2.INTER_AREA)[:, :, ::-1] if im is not None and 1.2 < im.shape[0] / im.shape[1] < 1.6 else None
+        im = upright(i, cv2.imdecode(np.fromfile(f, np.uint8), 1)); return i, cv2.resize(im, (160, 224), interpolation=cv2.INTER_AREA)[:, :, ::-1] if im is not None else None
     except Exception: return i, None
 s = ort.InferenceSession(str(M / 'embed.onnx')); add = []
 with cf.ThreadPoolExecutor(8) as ex:
