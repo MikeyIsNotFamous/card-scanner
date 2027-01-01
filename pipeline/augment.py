@@ -22,13 +22,13 @@ def blob(B, H, W, d, lo, hi, asp=3.):
     s, r = U(B, lo, hi, d)[:, 0], U(B, 1, asp, d)[:, 0]
     X, Y = gx - cx, gy - cy; u, v = X * a.cos() + Y * a.sin(), -X * a.sin() + Y * a.cos()
     return ((u / (s * r)) ** 2 + (v / s) ** 2)[:, None]
-def degrade(x, size=(224, 160), hard=1.):
+def degrade(x, size=(224, 160), hard=1., low=42):
     """x: float RGB 0..1, B3HW"""
     B, d = x.shape[0], x.device; H, W = size
     x = warp(x, size, .055 * hard)
     m = lambda p: (torch.rand(B, 1, 1, 1, device=d) < p).float()
     # resolution loss: cards are only 70-250 px wide in a live frame
-    k = int(torch.randint(42, W + 1, (1,)))
+    k = int(torch.randint(low, W + 1, (1,)))
     lo = F.interpolate(x, (int(k * 1.4), k), mode='bilinear', antialias=True, align_corners=False)
     x = torch.lerp(x, F.interpolate(lo, size, mode='bilinear', align_corners=False), m(.75))
     # motion / focus blur

@@ -1,6 +1,6 @@
 let C, P; const byId = new Map(), hist = new Map();
 export let asof = '';
-// Usual finish first: a camera cannot see reverse holo or 1st edition reliably, so the user can switch it.
+// Usual finish first: a camera cannot see reverse holo reliably, so the user can switch it.
 const ORDER = [0, 1, 5, 6, 2, 3, 4];
 export async function load() {
   const j = async u => { const r = await fetch(u); if (!r.ok) throw Error(`${u}: ${r.status}`); return r.json(); };
@@ -15,7 +15,7 @@ export function card(id) {
 export const wide = id => /\bBREAK\b|\bLEGEND\b|Legend \(/.test(C.n[byId.get(id)] || '');
 export const finishName = f => C.finishes[f];
 export const finishes = id => ORDER.filter(f => P.p[id]?.[f]);
-export const defaultFinish = id => finishes(id)[0] ?? 0;
+export const defaultFinish = (id, first) => finishes(id).find(f => first && (f === 3 || f === 4)) ?? finishes(id)[0] ?? 0;   // first: the camera saw a 1st Edition mark
 export const quote = (id, f) => { const q = P.p[id]?.[f]; return q ? { market: q[0], low: q[1], mid: q[2] } : null; };
 export const price = (id, f = defaultFinish(id)) => { const q = quote(id, f); return q ? q.market ?? q.mid ?? q.low : null; };
 export const thumb = (id, big) => `https://tcgplayer-cdn.tcgplayer.com/product/${id}_${big ? 'in_1000x1000' : '200w'}.jpg`;

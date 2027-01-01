@@ -19,4 +19,10 @@ Scanning and photos
 - BREAK and LEGEND cards are printed sideways. The matcher stores them a quarter turned, and the finder takes a second, turned look when it needs one. The published finder blends 60% of the original weights with 40% of a run continued with sideways cards (`train_detect.py ... continue`), which kept accuracy on ordinary cards.
 - `app/js/scan.js` restarts recognition by itself if it crashes or stops answering.
 
+Look-alikes (stamped and plain, reprint and original, 1st Edition)
+- The first match names the card. `worker.js` then compares one sharper view (`detail.onnx`) with that card's look-alikes, only in the spots where their pictures differ (`twins.bin`). The price never waits for it: a close call is looked at again in the next frames and corrected. If the files are missing or incomplete, scanning carries on without the check.
+- `first.onnx` looks for the 1st Edition mark in the three places western cards print it. Japanese marks are too small for live video, so that stays a manual choice.
+- Rebuild: `train_detail.py`, then `twins.py <raw> <pictures> app/models`; `train_first.py` for the mark. Each file's header has the details. `update_index.py` adds new cards to their groups every day. `detail.onnx` and `twins.bin` belong together: rebuild the second whenever the first changes.
+- Both were trained partly on the same PSA scans as the condition model, so the same licence note applies.
+
 Server (`server/`, Cloudflare Worker): encrypted live shares, sold prices from PokeInvest (`PRICE_KEY`), PSA cert records (`PSA_KEY`, 100 lookups a day on the free account). Keys are Cloudflare secrets, never in this repository.

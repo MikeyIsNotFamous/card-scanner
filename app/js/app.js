@@ -33,18 +33,30 @@ function photo(px, w = 160, h = 224, pid = 0) {
   if (pid && cat.wide(pid)) { const r = document.createElement('canvas'), x = r.getContext('2d'); r.width = h; r.height = w; x.setTransform(0, -1, 1, 0, 0, w); x.drawImage(c, 0, 0); c = r; }   // BREAK and LEGEND cards are read sideways
   return c.toDataURL('image/jpeg', .72);
 }
-const unclear = c => { if (c.ok) return false; const [a, ...r] = c.alts || [], p = cat.price(c.pid) || 0; return !!a && r.some(([id, s]) => a[1] - s < .05 && Math.abs((cat.price(id) || 0) - p) > Math.max(1, p * .25)); };
-const close = (alts, id) => (alts || []).some(([p, s]) => p === id && alts[0][1] - s < .07);
+const unclear = c => { if (c.ok || c.sharp) return false;   // sharp: its look-alikes were ruled out
+  const [a, ...r] = c.alts || [], p = cat.price(c.pid) || 0; return !!a && r.some(([id, s]) => a[1] - s < .05 && Math.abs((cat.price(id) || 0) - p) > Math.max(1, p * .25)); };
+const close = (alts, id) => { alts ||= []; const kin = alts.some(a => a[2]), top = Math.max(...alts.map(a => a[1])); return alts.some(([p, s, k]) => p === id && (k || !kin) && top - s < .12); };   // the same art in another printing, never just a vaguely similar card
+const entry = new Map();   // camera's number for a card in view -> its entry in the list
 function found(f, visible) {
-  if (batch.some(c => c.pid === f.row || c.was === f.row || c.same?.includes(f.row))) return;     // seen earlier in this scan
+  if (!f.was) entry.delete(f.id);                 // numbers start over when recognition restarts
+  const upd = c => { Object.assign(c, { pid: f.row, fin: cat.defaultFinish(f.row, f.first), alts: f.alts, sharp: f.sure }); db.put('scan', c).catch(fail); hud(); };
+  if (f.was) {                                    // a closer look at a card that is still in view
+    const c = batch.find(c => c.id === entry.get(f.id)), other = c && c.pid !== f.row && batch.find(x => x !== c && x.pid === f.row); if (c && (c.ok || c.touched || (c.sharp && !f.sure))) return;
+    if (other) { entry.set(f.id, other.id); batch.splice(batch.indexOf(c), 1); db.del('scan', c.id).catch(fail); return hud(); }      // it was in the list already
+    if (c) { if (c.pid !== f.row) c.same = [...(c.same || []), c.pid]; return upd(c); }
+  }
+  const had = batch.find(c => c.pid === f.row); if (had && f.sure && !had.sharp && !had.ok && !had.touched) return upd(had);
+  const two = c => c.sharp && f.sure && c.pid !== f.row;          // both looked at closely and different: a stamped and a plain copy, say
+  if (batch.some(c => c.pid === f.row || (!two(c) && (c.was === f.row || c.same?.includes(f.row))))) return;     // seen earlier in this scan
   // The same card can come back as a sister printing after moving away. Two at once are really two cards.
-  const twin = batch.find(c => (close(c.alts, f.row) || close(f.alts, c.pid)) && !visible.has(c.pid));
+  const twin = batch.find(c => (close(c.alts, f.row) || close(f.alts, c.pid)) && !visible.has(c.pid) && !two(c));
   if (twin) {
+    entry.set(f.id, twin.id);
     twin.same = [...(twin.same || []), f.row, twin.pid];
-    if (!twin.ok && !twin.touched && f.score > twin.alts[0][1]) Object.assign(twin, { pid: f.row, fin: cat.defaultFinish(f.row), alts: f.alts, photo: photo(f.px, 160, 224, f.row) });
+    if (!twin.ok && !twin.touched && (f.sure && !twin.sharp ? f.score > twin.alts[0][1] - .08 : (f.sure || !twin.sharp) && f.score > twin.alts[0][1])) Object.assign(twin, { pid: f.row, fin: cat.defaultFinish(f.row, f.first), sharp: f.sure, alts: f.alts, photo: photo(f.px, 160, 224, f.row) });
     db.put('scan', twin).catch(fail); return hud();
   }
-  const c = { id: db.uid(), pid: f.row, fin: cat.defaultFinish(f.row), qty: 1, cond: 0, custom: null, grade: null, alts: f.alts, photo: photo(f.px, 160, 224, f.row), added: Date.now() }; batch.push(c); db.put('scan', c).catch(fail); hud();
+  const c = { id: db.uid(), pid: f.row, fin: cat.defaultFinish(f.row, f.first), sharp: f.sure, qty: 1, cond: 0, custom: null, grade: null, alts: f.alts, photo: photo(f.px, 160, 224, f.row), added: Date.now() }; entry.set(f.id, c.id); batch.push(c); db.put('scan', c).catch(fail); hud();
 }
 const twinOf = c => { const n = { ...c, id: db.uid(), cond: 0, custom: null, grade: null, qty: 1, added: Date.now() }; for (const k of ['slab', 'raw', 'auto', 'check', 'mine', 'pend', 'pics']) delete n[k]; return n; }, sameRow = r => c => (c.was ?? c.pid) === r || c.same?.includes(r);
 /* Several of one card in view at once: every copy gets its own entry */
@@ -79,7 +91,7 @@ const lastBinder = () => binders.some(b => b.id === localStorage.binder) ? local
 const choose = id => `<select class="in" aria-label="Save to binder">${binders.map(b => `<option value="${b.id}" ${b.id === id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}<option value="+">New binder…</option></select>`;
 /* Puts scanned cards into a binder */
 async function keep(list, id) {
-  const n = pieces(list), add = list.map(({ alts, pend, touched, ok, was, same, raw, asked, mine, weak, spot, ...c }) => ({ ...c, alts: alts?.slice(0, 5), binder: id })); try { await db.put('cards', add); } catch (e) { fail(e); return false; }
+  const n = pieces(list), add = list.map(({ alts, pend, sharp, touched, ok, was, same, raw, asked, mine, weak, spot, ...c }) => ({ ...c, alts: alts?.slice(0, 5), binder: id })); try { await db.put('cards', add); } catch (e) { fail(e); return false; }
   cards.push(...add); localStorage.binder = id; navigator.storage?.persist?.(); toast(`Saved ${nPlural(n)} to ${binders.find(b => b.id === id).name}`); return true;
 }
 $('#review').onclick = review;
@@ -113,7 +125,7 @@ async function fromPhoto(file) {
   if (!s.el.isConnected) return; $('.bd', s.el).innerHTML = `<div class="shot busy"><img src="${pic.view}" alt="Your photo"></div><div class="empty" role="status"><b>Looking for cards…</b><span></span></div>`;
   res = await scan.look(pic.bmp, (what, i, n) => { const b = $('.empty b', s.el), t = $('.empty span', s.el); if (!b || !t) return; b.textContent = what === 'find' ? 'Looking for cards…' : what === 'name' ? 'Identifying cards…' : 'Checking for slabs…'; t.textContent = what === 'find' ? '' : `${i + 1} of ${n}`; });
   if (!s.el.isConnected) return; if (res.error) { console.error(res.error); return sorry('Something went wrong', 'The photo could not be checked. Please try again.'); } if (!res.cards.length) return sorry('No cards found', 'Use a photo where the whole card is visible, not too dark or blurry.');
-  for (const f of res.cards) { const ok = f.row >= 0, c = { id: db.uid(), pid: ok ? f.row : 0, fin: ok ? cat.defaultFinish(f.row) : 0, qty: 1, cond: 0, custom: null, grade: f.slab ? { by: f.slab.by, n: f.slab.n } : null, alts: f.alts, photo: photo(f.px, 160, 224, ok ? f.row : 0), added: Date.now(), spot: f.q }; if (ok && f.score < .7) c.weak = 1; if (f.slab) { c.slab = { cert: f.slab.cert || '' }; c.pics = 1; await db.put('photos', { id: c.id, slab: photo(f.pic, f.w, f.h) }).catch(fail); } mine.push(c); }
+  for (const f of res.cards) { const ok = f.row >= 0, c = { id: db.uid(), pid: ok ? f.row : 0, fin: ok ? cat.defaultFinish(f.row, f.first) : 0, sharp: f.sure, qty: 1, cond: 0, custom: null, grade: f.slab ? { by: f.slab.by, n: f.slab.n } : null, alts: f.alts, photo: photo(f.px, 160, 224, ok ? f.row : 0), added: Date.now(), spot: f.q }; if (ok && f.score < .7) c.weak = 1; if (f.slab) { c.slab = { cert: f.slab.cert || '' }; c.pics = 1; await db.put('photos', { id: c.id, slab: photo(f.pic, f.w, f.h) }).catch(fail); } mine.push(c); }
   const draw = () => {
     if (!s.el.isConnected) return; const sure = c => c.pid && (!c.weak || c.ok), L = mine.filter(sure), lost = mine.length - L.length, y = $('.bd', s.el).scrollTop, size = c => Math.hypot(c.spot[2] - c.spot[0], c.spot[3] - c.spot[1]) / pic.w * 100, pt = c => [0, 2, 4, 6].map(i => `${(c.spot[i] / pic.w * 1000).toFixed(1)},${(c.spot[i + 1] / pic.h * 1000).toFixed(1)}`).join(' '), mid = (c, k) => (c.spot[k] + c.spot[k + 2] + c.spot[k + 4] + c.spot[k + 6]) / 4 / (k ? pic.h : pic.w) * 100;
     if (!mine.length) return s.done();
@@ -365,7 +377,7 @@ const reload = async () => { [binders, cards, batch] = await Promise.all(['binde
 const devfile = ['localhost', '127.0.0.1'].includes(location.hostname) && new URLSearchParams(location.search).get('video');   // test hook, local only
 $('#start').disabled = true; $('#start').textContent = 'Loading cards…';
 try {
-  scan.setHot(hot); await Promise.all([cat.load(), reload(), wear.rules().catch(() => {}), scan.boot({ found, count: counted, more, value: (pid, slab) => { const a = val.appraise({ pid, fin: cat.defaultFinish(pid), cond: 0, custom: null, grade: slab }); return a.how === 'wait' ? null : a.v; }, tap: pid => { const c = batch.find(c => c.pid === pid || c.was === pid || c.same?.includes(pid)); if (c) detail(c, hud); }, lost: () => { $('#gate').hidden = false; state('Camera off'); }, stalled: () => { console.warn('Camera picture froze, reopening it'); pause(); begin(); }, idle: v => { const h = $('#hint'); h.hidden = !v; if (v) h.textContent = 'Hold a card or binder page in view'; }, error: () => state('Scanner error') })]);
+  scan.setHot(hot); await Promise.all([cat.load(), reload(), wear.rules().catch(() => {}), scan.boot({ found, count: counted, more, value: (pid, slab, first) => { const a = val.appraise({ pid, fin: cat.defaultFinish(pid, first), cond: 0, custom: null, grade: slab }); return a.how === 'wait' ? null : a.v; }, tap: pid => { const c = batch.find(c => c.pid === pid || c.was === pid || c.same?.includes(pid)); if (c) detail(c, hud); }, lost: () => { $('#gate').hidden = false; state('Camera off'); }, stalled: () => { console.warn('Camera picture froze, reopening it'); pause(); begin(); }, idle: v => { const h = $('#hint'); h.hidden = !v; if (v) h.textContent = 'Hold a card or binder page in view'; }, error: () => state('Scanner error') })]);
   try { delete sessionStorage.lost; } catch {}
   hud(); state('Ready'); $('#start').disabled = false; $('#start').textContent = 'Start scanning'; document.querySelectorAll('[data-photo]').forEach(b => b.disabled = false); sync(); refresh(1); if (linked()) await show(location.hash); else if (devfile) begin(devfile);
   $('#start').addEventListener('click', () => localStorage.cam = 1);
